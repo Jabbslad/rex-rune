@@ -41,8 +41,8 @@ const MODE_CHIP_SQUEEZED: f32 = 40.;
 /// The most a receiving download's short chip takes (`↓ 100%`), and its full one.
 const DOWNLOAD_CHIP_SHORT: f32 = 64.;
 const DOWNLOAD_CHIP_FULL: f32 = 190.;
-/// The widest the Activity chip's label gets (`12 need you`).
-const ACTIVITY_CHIP: f32 = 110.;
+/// Padding, semantic icon and gap, in addition to the Activity count.
+const ACTIVITY_CHROME: f32 = 16. + 12. + 4.;
 /// The bar's gap, and the window that is always left to drag.
 pub(super) const MARGIN: f32 = 8.;
 pub(super) const GAP: f32 = 6.;
@@ -133,7 +133,12 @@ fn over(s: &Workspace, split: bool) -> f32 {
         s.has_mode_chip().then_some(mode_floor(s)),
         sequence.then_some(SEQUENCE_CHIP_FLOOR),
         s.has_waiting_prompt().then_some(super::prompts::CHIP_FLOOR),
-        s.activity_chip_shown().map(|_| ACTIVITY_CHIP),
+        s.activity_chip_shown().map(|summary| {
+            ACTIVITY_CHROME
+                + rune::text::measure(&summary.label(), &[], medium(11.5), None)
+                    .0
+                    .ceil()
+        }),
         download,
         Some(DRAG_SPACE),
         (split && (unified || !buttons)).then_some(if unified { 28. } else { 34. }),
@@ -649,6 +654,7 @@ fn workspace_split(s: &Workspace) -> Option<El> {
 pub(super) fn activity_chip(s: &Workspace) -> Option<El> {
     let summary = s.activity_chip_shown()?;
     let label = summary.label();
+    let color = rgb(chip_ink(summary.tone()));
     Some(chip_press(chip(
         row()
             .key("activity-chip")
@@ -656,19 +662,22 @@ pub(super) fn activity_chip(s: &Workspace) -> Option<El> {
             .label(format!("Activity: {label}"))
             .h(28.)
             .px(8.)
+            .gap(4.)
             .center_y()
             .hover(tint(0.08))
             .help(format!(
-                "{label} · {}",
+                "{} · {}",
+                summary.breakdown(),
                 s.shortcut_help("Show activity", super::activity_list::ACTION)
             ))
             // The list's first field takes focus, just as it does from Commands.
             .on_press(|s: &mut Workspace| s.show_activity_elsewhere())
             .child(
-                text(label)
-                    .font(medium(11.5))
-                    .color(rgb(chip_ink(summary.tone()))),
-            ),
+                glyph(summary.icon(), 12., color)
+                    .key("activity-chip-icon")
+                    .inert(),
+            )
+            .child(text(label).font(medium(11.5)).color(color)),
     )))
 }
 

@@ -57,7 +57,7 @@ fn heading_words(group: &str, name: Option<&str>) -> El {
         text(words.to_owned())
             .font(label_caps())
             .text_case(rune::TextCase::Uppercase)
-            .color(rgb(muted()))
+            .color(rgb(muted_on_popover()))
     };
     let words = row()
         .role("heading")
@@ -82,7 +82,7 @@ fn heading_words(group: &str, name: Option<&str>) -> El {
         .child(
             text(name.to_owned())
                 .font(medium(11.))
-                .color(rgb(muted()))
+                .color(rgb(muted_on_popover()))
                 .truncate()
                 .shrink()
                 .help_when_truncated(group.to_owned()),
@@ -200,7 +200,7 @@ fn activity_view(s: &Workspace) -> El {
             .label(label.to_owned())
             .help(format!("{label} · Tab"))
             .focus_selected(on)
-            .h(22.)
+            .h(28.)
             .px(7.)
             .center()
             .radius(6.)
@@ -214,7 +214,7 @@ fn activity_view(s: &Workspace) -> El {
             });
         let mut word = text(label.to_owned())
             .font(if on { medium(11.) } else { ui(11.) })
-            .color(rgb(if on { ink() } else { muted() }));
+            .color(rgb(if on { ink() } else { muted_on_popover() }));
         if on {
             cell = cell.fill(tint(0.09));
         } else {
@@ -227,7 +227,15 @@ fn activity_view(s: &Workspace) -> El {
         .key("activity-view")
         .role("radiogroup")
         .label("Group activity")
+        .center_y()
         .gap(2.)
+        .child(
+            el().key("activity-view-divider")
+                .size(1., 16.)
+                .mx(5.)
+                .fill(border_strong())
+                .inert(),
+        )
         .mr(4.)
         .child(choice(
             "activity-view-priority",
@@ -312,7 +320,12 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
     } else if matches!(panel.kind, PanelKind::SlotTarget(_)) {
         360.
     } else if host_filter {
-        260.
+        // The filter keeps its label room even on a 200 pt rail.
+        if control.is_some() {
+            super::sidebar::width(s).clamp(236., 260.)
+        } else {
+            260.
+        }
     } else if pane || matches!(panel.kind, PanelKind::ShortcutMenu) {
         280.
     } else if sessions && s.multi_server_enabled() {
@@ -366,6 +379,8 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
     let short_pane = matches!(panel.kind, PanelKind::Pane) && vh <= 520.;
     let row_height = if short_pane {
         26.
+    } else if activity && !s.settings.activity_view.is_priority() {
+        36.
     } else if activity || terminals || inspector {
         44.
     } else if commands {
@@ -400,7 +415,9 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
         .as_ref()
         .map_or(0., |coverage| 27. + 24. * coverage.footer.len() as f32);
     let mut list_max = match room {
-        Some((below, above)) => (below.max(above) - input_height - 42.).clamp(60., 360.),
+        Some((below, above)) => {
+            (below.max(above) - input_height - 42. - footer_count as f32 * 29.).clamp(60., 360.)
+        }
         None => (vh
             - top
             - 16.
@@ -489,7 +506,11 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
                         .px(10.)
                         .gap(7.)
                         .center_y()
-                        .children(entry.group_icon.map(|i| glyph(i, 13., rgb(muted()))))
+                        .children(
+                            entry
+                                .group_icon
+                                .map(|i| glyph(i, 13., rgb(muted_on_popover()))),
+                        )
                         .child(
                             heading_words(&group, entry.group_name.as_deref())
                                 .key(format!("group-heading:{i}")),
@@ -561,6 +582,10 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
                 None => 0,
             });
             let actions = switcher_session.clone().map(|(host, session)| {
+                // Keep the word and label in place while the handle loses its buttons.
+                if s.rearrange.holding() {
+                    return el().w(actions_width).inert();
+                }
                 let close = session.clone();
                 let visit = super::navigation::Visit {
                     host: s.hosts[host].id,
@@ -569,6 +594,7 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
                 };
                 let primary = super::platform::keys::primary_name();
                 row()
+                    .transition(no_presence())
                     .gap(2.)
                     .mr(-4.)
                     .children(
@@ -752,6 +778,9 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
     }
     if list_rows == 0 && !(terminals && coverage.is_some()) {
         let empty = match panel.kind {
+            PanelKind::Activity if s.query().is_empty() && coverage.is_some() => {
+                "No activity reported yet.".into()
+            }
             PanelKind::Activity if s.query().is_empty() => "Nothing needs you.".into(),
             PanelKind::Activity => "No matching activity.".into(),
             PanelKind::Terminals if s.query().is_empty() => {
@@ -769,14 +798,24 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
             _ => "No matches. Try another name or create a session.".to_owned(),
         };
         list = list.child(
-            row()
-                .px(12.)
-                .py(16.)
-                .child(text(empty).font(ui(13.)).color(rgb(muted())).truncate()),
+            row().px(12.).py(16.).child(
+                text(empty)
+                    .font(ui(13.))
+                    .color(rgb(muted_on_popover()))
+                    .truncate(),
+            ),
         );
         y += 52.;
     }
-    let content = y;
+    // The margin protects a revealed row at either fade. A short tail
+    // also leaves that clearance for the very last result.
+    let clearance = if (activity || terminals) && y > list_max {
+        12.
+    } else {
+        0.
+    };
+    list = list.pb(clearance);
+    let content = y + clearance;
     // Let a short inspector list use the available space. Reserve the overflow hint only
     // when rows actually scroll, so it doesn't displace a row that already fits.
     if inspector && content > list_max + 1. {
@@ -794,6 +833,7 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
         })
         // Rows leave under a short fade, not a hard cut above the hint.
         .scroll_edge_fade(10.)
+        .scroll_margin(clearance)
         .child(list);
     let switcher = matches!(panel.kind, PanelKind::Picker(true));
     if switcher {
@@ -855,20 +895,54 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
             }
         }));
     }
-    let mut surface = glass(
-        col()
-            .key("menu-surface")
-            .role("menu")
-            .w(width)
-            .max_h(vh - 16.)
-            .padding(5.)
-            .gap(1.)
-            .preserve_focus_on_press(true),
-        12.,
-        true,
-    )
-    .clip_rounded(12.)
+    let surface = col()
+        .key("menu-surface")
+        .role("menu")
+        .w(width)
+        .max_h(vh - 16.)
+        .preserve_focus_on_press(true);
+    let frame = if sessions
+        || host_filter
+        || activity
+        || terminals
+        || matches!(
+            panel.kind,
+            PanelKind::Session
+                | PanelKind::Host(_)
+                | PanelKind::Window
+                | PanelKind::WorkspaceRow(_)
+        ) {
+        let (alpha, shade) = if palette.dark {
+            (0.97, 0.42)
+        } else {
+            (0.99, 0.14)
+        };
+        surface
+            .fill(rgb(popover()).alpha(alpha))
+            .border(
+                1.,
+                palette
+                    .border_strong
+                    .map_or_else(|| tint(if palette.dark { 0.13 } else { 0.18 }), rgb),
+            )
+            .radius(12.)
+            .continuous_corners()
+            .box_shadow(shadow(0., 10., 26., rune::Color::BLACK.alpha(shade)))
+            .backdrop_blur(22.)
+    } else {
+        glass(surface, 12., true)
+    }
     .transition(pop_in());
+    // Rune clips the element's own shadow too. Mask only the contents.
+    let mut surface = col()
+        .key("menu-content")
+        .w_full()
+        .max_h(vh - 16.)
+        .padding(5.)
+        .gap(1.)
+        .radius(12.)
+        .continuous_corners()
+        .clip_rounded(12.);
     if inspector || matches!(panel.kind, PanelKind::Directory(_)) {
         surface = surface.child(
             row().h(26.).px(10.).center_y().child(
@@ -902,6 +976,24 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
             .first()
             .map(|f| f.1.clone())
             .unwrap_or_default();
+        let mut input = TextInput::new(&panel.inputs[0])
+            .placeholder(placeholder)
+            .active_descendant(
+                active_descendant
+                    .map(|i| panel.entry_key(i, entries.get(i).and_then(|e| e.id.as_deref()))),
+            )
+            .leading_icon(if matches!(panel.kind, PanelKind::Directory(_)) {
+                &FOLDER
+            } else {
+                &SEARCH
+            })
+            .leading_icon_size(14.)
+            .text_style(ui(13.))
+            .height(32.)
+            .plain();
+        if !activity || width >= 420. {
+            input = input.trailing(keycap("Esc", false));
+        }
         surface = surface.child(
             row()
                 .w_full()
@@ -913,22 +1005,7 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
                 .continuous_corners()
                 .fill(tint(0.045))
                 .child(
-                    TextInput::new(&panel.inputs[0])
-                        .placeholder(placeholder)
-                        .active_descendant(active_descendant.map(|i| {
-                            panel.entry_key(i, entries.get(i).and_then(|e| e.id.as_deref()))
-                        }))
-                        // A magnifying glass marks search fields only.
-                        .leading_icon(if matches!(panel.kind, PanelKind::Directory(_)) {
-                            &FOLDER
-                        } else {
-                            &SEARCH
-                        })
-                        .leading_icon_size(14.)
-                        .text_style(ui(13.))
-                        .height(32.)
-                        .plain()
-                        .trailing(keycap("Esc", false))
+                    input
                         .on_edit(|s: &mut Workspace| s.edit_input(0))
                         .on_change(|s: &mut Workspace, _: &mut Tx| s.query_changed())
                         .on_key(list_key)
@@ -946,11 +1023,12 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
     }
     if let Some(coverage) = coverage {
         surface = surface.child(
-            row()
-                .h(28.)
-                .px(10.)
-                .center_y()
-                .child(text(coverage).font(ui(11.)).color(rgb(muted())).truncate()),
+            row().h(28.).px(10.).center_y().child(
+                text(coverage)
+                    .font(ui(11.))
+                    .color(rgb(muted_on_popover()))
+                    .truncate(),
+            ),
         );
     }
     if let Some(ports) = &ports {
@@ -994,6 +1072,7 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
                 .map(|line| super::ports::coverage_line(line)),
         );
     }
+    let mut surface = frame.child(surface);
     // Keep the whole surface on screen: an estimate of its height bounds the anchor.
     let estimated = input_height
         + directory_extra
@@ -1016,7 +1095,13 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
     // list holds the keyboard as a modal (its field, or the surface itself when it has none),
     // and this empty marker, removed with the list, hands focus back to the control: Rune
     // returns focus that was inside the marker's parent.
-    if let Some(control) = panel.anchor_to.as_ref().filter(|_| control.is_some()) {
+    // The sidebar anchor only positions the switcher. Like the toolbar switcher,
+    // it needs window hover outside the list during a session drag.
+    if let Some(control) = panel
+        .anchor_to
+        .as_ref()
+        .filter(|_| control.is_some() && !switcher)
+    {
         surface = surface.modal(true, |s: &mut Workspace| s.cancel_panel_quiet());
         // With a field, the field has the keys; without one the surface takes them itself.
         if panel.inputs.is_empty() {
@@ -1037,7 +1122,14 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
     };
     // Its trailing edge on the control's; pinned by the edge that touches the control, so
     // the gap holds whatever the list's height turns out to be.
-    let x = (cx + cw - width).clamp(8., (vw - width - 8.).max(8.));
+    let x = if host_filter {
+        // The button is inset 8 pt from the rail's trailing edge.
+        (cx + cw + 8. - width).max(0.)
+    } else if sessions {
+        cx.clamp(8., (vw - width - 8.).max(8.))
+    } else {
+        (cx + cw - width).clamp(8., (vw - width - 8.).max(8.))
+    };
     layer.child(if estimated > below && above > below {
         surface.pin(Some(x), None, None, Some(vh - (cy - CONTROL_GAP)))
     } else {
@@ -1060,16 +1152,16 @@ fn host_filter_checkbox(
         (false, Some(_)) => format!("Add {label} to host filter"),
         (false, None) => format!("Filter sidebar to {label}"),
     };
-    let mut check = el()
+    let hit = el()
         .key(format!("host-filter-check:{host}"))
         .role("checkbox")
         .label(help.clone())
         .help(help)
         .focus_selected(checked)
-        .size(20., 20.)
+        .size(28., 28.)
         .center()
-        .radius(5.)
-        .continuous_corners()
+        .radius(6.)
+        .hover(tint(0.06))
         .cursor(rune::Cursor::Pointer)
         .preserve_focus_on_press(true)
         .tab_index(-1)
@@ -1077,11 +1169,18 @@ fn host_filter_checkbox(
             s.perform(Intent::HostFilterToggle(host), tx);
             tx.instant();
         });
-    if checked {
-        check = check
+    let check = el()
+        .key(format!("host-filter-box:{host}"))
+        .size(18., 18.)
+        .radius(5.)
+        .continuous_corners()
+        .center()
+        .inert();
+    hit.child(if checked {
+        check
             .fill(rgb(accent()))
             .border(1., rgb(accent()))
-            .child(glyph(&CHECK, 13., rgb(on_accent())));
+            .child(glyph(&CHECK, 13., rgb(on_accent())))
     } else {
         // The box reads on a resting row and on the keyboard's selection alike.
         let edge = if selected {
@@ -1089,12 +1188,8 @@ fn host_filter_checkbox(
         } else {
             muted_on_popover()
         };
-        check = check
-            .fill(tint(0.05))
-            .border(1.5, rgb(edge))
-            .child(el().size(10., 10.));
-    }
-    check
+        check.fill(tint(0.05)).border(1.5, rgb(edge))
+    })
 }
 
 /// A switcher row renamed in place: its name becomes a field, Enter saves and Esc goes back to

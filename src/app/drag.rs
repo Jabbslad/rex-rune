@@ -242,6 +242,20 @@ impl State {
                 .absolute(x, y)
                 .size(w, h)
                 .fill(rgb(accent()))
+                .children(
+                    (w > h)
+                        .then(|| {
+                            [0., w - 4.].map(|left| {
+                                el().absolute(left, -1.)
+                                    .size(4., 4.)
+                                    .radius(2.)
+                                    .fill(rgb(accent()))
+                                    .inert()
+                            })
+                        })
+                        .into_iter()
+                        .flatten(),
+                )
                 .inert()
                 .motion(STILL),
         )

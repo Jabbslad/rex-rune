@@ -2946,25 +2946,34 @@ fn four_slots_keep_their_controls_beside_a_wide_sidebar_at_minimum_size() {
             s.split_workspace(SplitAxis::Horizontal, tx);
         }
     });
-    for _ in 0..12 {
-        frames(&mut rt);
-    }
-    assert_eq!(rt.state.slots.leaves.len(), 4);
-    for slot in 0..4 {
-        let [start, top, width, _] = rect(&rt, &format!("slot-header:{slot}"));
-        assert!(width < slots::FLOOR, "expected a narrow slot, got {width}");
-        rt.pointer_move(start + 7., top + 12.);
-        frames(&mut rt);
-        let mut end = start;
-        for part in ["picker", "tabs", "more", "close"] {
-            let [x, _, w, _] = rect(&rt, &format!("slot-{part}:{slot}"));
-            assert!(
-                w >= 14. && x >= end - 0.5 && x + w <= start + width + 0.5,
-                "slot {slot} {part} [{x}, {}] in [{start}, {}]",
-                x + w,
-                start + width
-            );
-            end = x + w;
+    // At the window minimum the clamped rail leaves 440 pt, enough for all
+    // four floors. Force a smaller viewport to exercise a 280 pt canvas.
+    for viewport in [640., 480.] {
+        rt.set_viewport((viewport, 480.), 1.);
+        for _ in 0..12 {
+            frames(&mut rt);
+        }
+        assert_eq!(rt.state.slots.leaves.len(), 4);
+        assert_eq!(rect(&rt, "sidebar")[2], 200.);
+        assert_eq!(rt.state.sidebar.width(), 360.);
+        for slot in 0..4 {
+            let [start, top, width, _] = rect(&rt, &format!("slot-header:{slot}"));
+            if viewport == 480. {
+                assert!(width < slots::FLOOR, "expected a narrow slot, got {width}");
+            }
+            rt.pointer_move(start + 7., top + 12.);
+            frames(&mut rt);
+            let mut end = start;
+            for part in ["picker", "tabs", "more", "close"] {
+                let [x, _, w, _] = rect(&rt, &format!("slot-{part}:{slot}"));
+                assert!(
+                    w >= 14. && x >= end - 0.5 && x + w <= start + width + 0.5,
+                    "slot {slot} {part} [{x}, {}] in [{start}, {}]",
+                    x + w,
+                    start + width
+                );
+                end = x + w;
+            }
         }
     }
     std::fs::remove_file(&rt.state.settings_path).ok();

@@ -931,6 +931,12 @@ impl Workspace {
                 Intent::HostFilterSolo(index),
             )
             .in_section(1);
+            // Checking a box starts a manual selection. All and Online are
+            // modes of their own, so unchecked boxes do not mean hidden hosts.
+            entry.group = match filter {
+                HostFilter::Selected(set) => format!("Selected · {}", set.len()),
+                _ => "Select hosts".to_owned(),
+            };
             entry.current = checked;
             // The saved host's identity, so a wake that removes or reorders hosts never
             // toggles a different one.

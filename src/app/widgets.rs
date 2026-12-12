@@ -310,33 +310,29 @@ pub fn list_row(
     } else {
         ink()
     });
-    let detail = if let Some(activity) = r.activity {
-        rgb(activity.tone)
-    } else if let Some(tone) = r.tone {
-        rgb(if tone == muted() {
-            if r.selected {
-                muted_on_selected()
-            } else {
-                muted_on_popover()
-            }
-        } else {
-            tone
-        })
-    } else if r.selected {
-        rgb(ink()).alpha(0.75)
+    let secondary = if r.selected {
+        muted_on_selected()
     } else {
-        rgb(muted())
+        muted_on_popover()
     };
+    let detail = rgb(match r.activity.map(|a| a.tone).or(r.tone) {
+        Some(tone) => activity_ink(tone, secondary),
+        None if r.selected && r.danger => ink(),
+        None => secondary,
+    });
     let hint = format!("{}:keys", r.key);
     let mut e = row()
         .key(r.key)
         .role("menuitem")
         // The highlighted row is what assistive technology announces: an activity word
         // is part of that, where a hint is not.
-        .label(match r.tone {
-            Some(_) if !r.detail.is_empty() => format!("{}, {}", r.label, r.detail),
-            _ => r.label.to_owned(),
-        })
+        .label(
+            if (r.activity.is_some() || r.tone.is_some()) && !r.detail.is_empty() {
+                format!("{}, {}", r.label, r.detail)
+            } else {
+                r.label.to_owned()
+            },
+        )
         .w_full()
         .h(r.height)
         .px(9.)
@@ -350,11 +346,40 @@ pub fn list_row(
     // The highlight's slot is always there, so the row's other children keep their places
     // (and don't animate) as it comes and goes.
     e = e.child(if r.selected {
-        highlight(&format!("sel:{}", r.surface), 7., r.danger)
+        let highlight = highlight(&format!("sel:{}", r.surface), 8., r.danger);
+        if r.activity.is_some() {
+            // The search field owns keyboard focus while the row is its active descendant.
+            highlight.border(1., rgb(accent()).alpha(0.32))
+        } else if r.surface == "host-filter" {
+            highlight.border(1.5, rgb(accent()))
+        } else {
+            highlight
+        }
     } else {
         el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
     });
-    if r.enabled {
+    if r.enabled && r.surface == "activity" {
+        // Regrouping can scroll a different row under a parked pointer. Only a
+        // free move over the list should take the selection from the keyboard.
+        e = e
+            .cursor(Cursor::Pointer)
+            .on_pointer_move_local(move |s: &mut Workspace, p, tx| {
+                if !p.pressing
+                    && !p.touch()
+                    && !s.rearrange.holding()
+                    && s.drop_hover.is_none()
+                    && let Some(panel) = &mut s.panel
+                    && matches!(panel.kind, super::panel::PanelKind::Activity)
+                    && panel.selected != index
+                {
+                    panel.selected = index;
+                    panel.row = None;
+                } else {
+                    tx.live_only();
+                }
+            })
+            .on_press(on_press);
+    } else if r.enabled {
         let hover_select = r.hover_select;
         e = e
             .cursor(Cursor::Pointer)
@@ -386,7 +411,7 @@ pub fn list_row(
         e = e.child(program_tile(program, SESSION_TILE));
     }
     if let Some(activity) = r.activity {
-        e = e.child(program_glyph(activity.icon, 15., rgb(muted())));
+        e = e.child(program_glyph(activity.icon, 15., rgb(secondary)));
     }
     e = e.children(r.leading);
     if let Some(row_icon) = r.icon {
@@ -426,11 +451,7 @@ pub fn list_row(
                 (!activity.place.is_empty()).then(|| {
                     text(activity.place.clone())
                         .font(ui(11.))
-                        .color(if r.selected {
-                            rgb(ink()).alpha(0.75)
-                        } else {
-                            rgb(muted())
-                        })
+                        .color(rgb(secondary))
                         .truncate()
                         .help_when_truncated(activity.place.clone())
                 }),
@@ -439,11 +460,7 @@ pub fn list_row(
             col().grow(1.).shrink().min_w(0.).child(label).child(
                 text(subtitle.to_owned())
                     .font(ui(11.))
-                    .color(if r.selected {
-                        rgb(ink()).alpha(0.75)
-                    } else {
-                        rgb(muted())
-                    })
+                    .color(rgb(secondary))
                     .truncate()
                     .help_when_truncated(subtitle.to_owned()),
             )
@@ -451,7 +468,9 @@ pub fn list_row(
             label
         });
     let has_actions = r.actions.is_some();
-    let show_chevron_col = r.followup || r.detail_max_w.is_none();
+    // No row in Activity, Find a terminal or the host filter drills down.
+    let show_chevron_col = r.followup
+        || (r.activity.is_none() && r.surface != "host-filter" && r.detail_max_w.is_none());
     match r.actions.filter(|_| r.selected) {
         Some(actions) => {
             // A hint gives way to the actions; an activity word is news and stays.
@@ -466,15 +485,11 @@ pub fn list_row(
                 Some(columns) => columns,
                 // A word keeps its place when the row's actions come and go: the room
                 // they take, less the chevron column and one gap.
-                None if r.keys.is_empty() && r.tone.is_some() => row()
+                None if r.keys.is_empty() && r.tone.is_some() && has_actions => row()
                     .gap(8.)
                     .center_y()
                     .child(text(r.detail.to_owned()).font(medium(11.)).color(detail))
-                    .child(el().w(if has_actions {
-                        r.actions_width - CHEVRON_COLUMN - 8.
-                    } else {
-                        0.
-                    })),
+                    .child(el().w(r.actions_width - CHEVRON_COLUMN - 8.)),
                 None if r.keys.is_empty() => {
                     let mut state = text(r.detail.to_owned()).font(ui(11.)).color(detail);
                     if let Some(max_w) = r.detail_max_w {
@@ -488,11 +503,7 @@ pub fn list_row(
                             text(time.text.clone())
                                 .font(ui(11.))
                                 // As the place line under the title does on the selection.
-                                .color(if r.selected {
-                                    rgb(ink()).alpha(0.75)
-                                } else {
-                                    rgb(muted())
-                                })
+                                .color(rgb(secondary))
                                 .label(time.label.clone())
                                 .help(time.label.clone()),
                         )
@@ -528,6 +539,7 @@ pub fn row_action(
     on_press: impl Fn(&mut Workspace, &mut Tx) + 'static,
 ) -> El {
     el().key(key)
+        .transition(no_presence())
         .role("button")
         .label(help.to_owned())
         .help(help.to_owned())
@@ -591,11 +603,18 @@ impl ScrollFx {
     }
 
     pub fn hint_el(&self) -> El {
+        self.hint_with_ink(muted_on_popover())
+    }
+
+    pub fn hint_with_ink(&self, ink: u32) -> El {
         row().h(24.).px(12.).center_y().child(
             text("More sessions and hosts below")
                 .live_text(&self.hint)
                 .font(ui(11.))
-                .color(rgb(muted()))
+                .color(rgb(ink))
+                .truncate()
+                .shrink()
+                .min_w(0.)
                 .grow(1.),
         )
     }

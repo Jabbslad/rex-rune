@@ -72,8 +72,11 @@ pub struct Palette {
     /// `MUTED` for a sidebar row's second line: nudged toward `INK` where it misses 4.5:1 on
     /// the sidebar, on a hovered row or on the selected row's fill.
     pub muted_on_rail: u32,
+    pub surface_rail: u32,
+    pub stale_on_rail: u32,
+    pub accent_on_list: u32,
     /// Precompute the eight endpoint colours once per surface and palette.
-    host_colors: [(u32, [u32; 8]); 7],
+    host_colors: [(u32, [u32; 8]); 8],
     pub surface_track: u32,
     pub surface_active_tab: u32,
     pub surface_header: [u32; 2],
@@ -135,14 +138,25 @@ impl Palette {
             SELECTION_FILL * selection_strength,
         );
         let overlay = rail_tint(&spec);
-        // The sidebar's own fill, or a classic palette's faint tint over the ground.
+        // Every rail is flush. Palettes without a distinct sidebar get a faint tint.
         let rail = if spec.sidebar == spec.ground {
-            over(overlay, spec.ground, 0.025)
+            over(overlay, spec.ground, 0.03)
         } else {
             spec.sidebar
         };
         // The selected row's fill is the weakest ground in light and dark palettes alike.
-        let muted_on_rail = readable(spec.muted, over(overlay, rail, 0.11), spec.ink, 4.5);
+        let rail_rows = [rail, over(overlay, rail, 0.11)];
+        let muted_on_rail = readable_on_all(spec.muted, &rail_rows, spec.ink, overlay, 4.5);
+        // Current rows keep muted_on_rail. Stale rows need only rest and hover.
+        let stale_on_rail =
+            rex_rune::color::soften(muted_on_rail, &[rail, over(overlay, rail, 0.05)], 0.35, 4.5);
+        let list_surfaces = [
+            rail,
+            rail_rows[1],
+            over(spec.accent, rail, 0.10),
+            spec.popover,
+            selected,
+        ];
         // A toolbar pill sits inside `chip()`'s track, docked over `ground` or floating over
         // `popover`, at rest, hovered (`0.05`) or active (`0.11`).
         let docked_track = spec
@@ -191,6 +205,7 @@ impl Palette {
         let readable_chip = |tone| {
             let mut surfaces = track.to_vec();
             surfaces.extend(headers);
+            surfaces.extend(list_surfaces);
             for bg in pane_surfaces {
                 let rest = over(tone, bg, 0.12);
                 surfaces.extend([rest, over(tone, bg, 0.18), over(tone, rest, 0.08)]);
@@ -211,7 +226,11 @@ impl Palette {
         Self {
             selection_strength,
             muted_on_rail,
+            surface_rail: rail,
+            stale_on_rail,
+            accent_on_list: readable_on_all(spec.accent, &list_surfaces, spec.ink, overlay, 4.55),
             host_colors: [
+                rail,
                 surface_track,
                 spec.ground,
                 spec.popover,
@@ -551,6 +570,17 @@ pub fn chip_ink(tone: u32) -> u32 {
     }
 }
 
+/// Activity words share their semantic colour on the rail and in the two lists.
+pub fn activity_ink(tone: u32, secondary: u32) -> u32 {
+    if tone == muted() {
+        secondary
+    } else if tone == accent() {
+        palette().accent_on_list
+    } else {
+        chip_ink(tone)
+    }
+}
+
 /// The shape distinguishes a local socket from a remote server. Hue distinguishes
 /// machines even when two endpoints hash to the same colour.
 pub fn host_glyph(
@@ -635,6 +665,18 @@ icon!(
     "rex-terminal",
     r#"path d="m4 6 4 4-4 4""#,
     r#"path d="M10.5 14.5h5.5""#
+);
+icon!(
+    WAITING,
+    "rex-waiting",
+    r#"path d="M8.6 3.6a1.6 1.6 0 0 1 2.8 0l6.4 11.2a1.6 1.6 0 0 1-1.4 2.4H3.6a1.6 1.6 0 0 1-1.4-2.4Z""#,
+    r#"path d="M10 7.4v4m0 2.5v.1""#
+);
+icon!(
+    ERROR,
+    "rex-error",
+    r#"circle cx="10" cy="10" r="8""#,
+    r#"path d="M10 5.8v5.3m0 2.8v.1""#
 );
 icon!(CHEVRON, "rex-chevron", r#"path d="m6 8.25 4 4 4-4""#);
 // The find bar's steps sit beside the close cross.
@@ -910,6 +952,67 @@ mod tests {
     }
 
     #[test]
+    fn rail_and_activity_ink_read_on_builtin_and_ghostty_surfaces() {
+        let check = |p: &Palette| {
+            let rail = p.surface_rail;
+            let neutral = rail_tint(p);
+            let selected = over(p.accent, p.popover, SELECTION_FILL * p.selection_strength);
+            let readable = |fg, bg| {
+                assert!(contrast(fg, bg) >= 4.5, "{fg:06x} on {bg:06x}");
+            };
+            readable(p.muted_on_popover, p.popover);
+            readable(p.muted_on_selected, selected);
+            for alpha in [0.0, 0.05, 0.10, 0.11] {
+                let bg = over(neutral, rail, alpha);
+                readable(p.muted_on_rail, bg);
+                if alpha <= 0.05 {
+                    readable(p.stale_on_rail, bg);
+                    assert!(contrast(p.stale_on_rail, bg) <= contrast(p.muted_on_rail, bg));
+                }
+                assert!(contrast(p.filter_ink, bg) >= 3.);
+                for fg in [p.warning_on_chip, p.danger_on_chip, p.accent_on_list] {
+                    readable(fg, bg);
+                    readable(fg, p.popover);
+                    readable(fg, selected);
+                }
+            }
+            for (tint, fg) in [(p.warning, p.warning_on_chip), (p.danger, p.danger_on_chip)] {
+                for bg in [p.card, p.popover] {
+                    readable(fg, over(tint, bg, 0.12));
+                    readable(fg, over(tint, bg, 0.18));
+                }
+            }
+        };
+        for chrome in ChromeTheme::all() {
+            check(&palette_of(&chrome));
+        }
+        for (bg, fg, accent) in [
+            (0x101824, 0xbfcbd6, 0x7cc4ff),
+            (0xf2efe8, 0x45454c, 0x203cbc),
+        ] {
+            let terminal = rex_rune::terminal_theme::TerminalTheme::parse(
+                "Sample",
+                &format!(
+                    "background = #{bg:06x}\nforeground = #{fg:06x}\npalette = 4=#{accent:06x}"
+                ),
+            )
+            .unwrap();
+            check(&Palette::new(
+                rex_rune::chrome_theme::derive::derive_from_terminal(
+                    &terminal,
+                    &Default::default(),
+                ),
+            ));
+        }
+        // The old translucent secondary line and raw warning both fail on Latte.
+        let p = palette_of(&ChromeTheme::from_id("catppuccin_latte"));
+        assert_ne!(p.stale_on_rail, p.muted_on_rail);
+        let selected = over(p.accent, p.popover, SELECTION_FILL * p.selection_strength);
+        assert!(contrast(over(p.ink, selected, 0.75), selected) < 4.5);
+        assert!(contrast(p.warning, over(p.warning, p.popover, 0.12)) < 4.5);
+    }
+
+    #[test]
     fn raw_fade_opacity_would_fail_the_header_contrast_floors() {
         let latte = ChromeTheme::all()
             .find(|c| c.id() == "catppuccin_latte")
@@ -989,7 +1092,7 @@ mod tests {
             assert!(contrast(p.ink, p.popover) >= 4.5, "{name}: ink on popover");
             let keys = keycap_ink();
             let rail = if p.sidebar == p.ground {
-                over(overlay, p.sidebar, 0.025)
+                over(overlay, p.sidebar, 0.03)
             } else {
                 p.sidebar
             };
@@ -998,6 +1101,9 @@ mod tests {
             let (hover, selected) = (over(overlay, rail, 0.05), over(overlay, rail, 0.11));
             for under in [rail, hover, selected] {
                 assert!(contrast(p.muted_on_rail, under) >= 4.5, "{name}: line 2");
+            }
+            for under in [rail, hover] {
+                assert!(contrast(p.stale_on_rail, under) >= 4.5, "{name}: stale row");
             }
             assert!(
                 contrast(p.muted, selected) < 4.5 || p.muted_on_rail == p.muted,
@@ -1185,6 +1291,7 @@ mod tests {
                 track,
                 p.ground,
                 p.popover,
+                rail,
                 p.surface_active_tab,
                 header[0],
                 header[1],

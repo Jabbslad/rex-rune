@@ -269,7 +269,10 @@ fn sidebar_tabs_reorder_and_transfer_but_never_to_another_hosts_matching_id() {
         down(&mut rt, from);
         motion(&mut rt, to);
         assert!(has(&rt, "session-target:0:second"));
+        assert_eq!(element_text(&rt, "session-move:0:second"), ["Move"]);
+        assert_eq!(element(&rt, "session:0:second").fill.a, 0.10);
         motion(&mut rt, other);
+        assert!(!has(&rt, "session-move:0:second"));
         assert!(!has(&rt, "session-target:0:second"));
         assert!(!has(&rt, "session-target:1:second"));
         up(&mut rt, other);
@@ -401,6 +404,15 @@ fn switcher_rows_reorder_their_hosts_sessions_with_the_sidebars_request_and_stay
             let at = |key: &str| drawn.iter().position(|e| e.key.as_deref() == Some(key));
             assert!(at("drag-insertion") > at("menu-surface"));
             assert!((element(&rt, &source).opacity - 0.55).abs() < 0.001);
+            let button = |e: &ElementInfo| {
+                e.key
+                    .as_deref()
+                    .is_some_and(|key| key.starts_with("rename:") || key.starts_with("close:"))
+            };
+            assert!(!drawn.iter().any(|e| !e.exiting && button(e)));
+            // The previous highlight may still be exiting on the first frame.
+            settle(&mut rt);
+            assert!(!rt.elements().iter().any(button));
             // Cues only: no row moved, and the highlight stays on the row being held, so
             // no row under the pointer lights up like a drop target.
             assert_eq!(
@@ -655,6 +667,53 @@ fn a_switcher_list_that_reorders_under_a_held_row_drops_nothing() {
         let over = at(&rt, &switcher_row(&rt, 0, "second"), 0.4, 0.5);
         motion(&mut rt, over);
         assert_eq!(lit(&rt), switcher_row(&rt, 0, "second"), "moves={moves}");
+    }
+}
+
+#[test]
+fn sidebar_switcher_drag_can_leave_the_popup_but_not_the_window() {
+    for leave_window in [false, true] {
+        let (s, rx) = workspace_for_drag(true, false);
+        let mut rt = polled_runtime_at(s, (640., 480.));
+        settle(&mut rt);
+        click(&mut rt, "session-search");
+        settle(&mut rt);
+        assert!(switcher_open(&rt));
+        let from = at(&rt, &switcher_row(&rt, 0, "second"), 0.4, 0.5);
+        let to = at(&rt, &switcher_row(&rt, 0, "s"), 0.4, 0.22);
+        let menu = element(&rt, "menu-surface").rect;
+        let outside = (menu[0] + menu[2] + 40., from.1);
+        assert!(outside.0 < 640.);
+        down(&mut rt, from);
+        motion(&mut rt, outside);
+        settle(&mut rt);
+        assert!(rt.state.rearrange.holding());
+        assert!(!has(&rt, "drag-insertion"));
+        motion(&mut rt, to);
+        settle(&mut rt);
+        assert!(has(&rt, "drag-insertion"));
+        assert!(commands(&rx).is_empty());
+        if leave_window {
+            rt.pointer_leave();
+            settle(&mut rt);
+            assert!(!rt.state.rearrange.holding());
+            assert!(!has(&rt, "drag-insertion"));
+        }
+        up(&mut rt, to);
+        if leave_window {
+            assert!(commands(&rx).is_empty());
+        } else {
+            assert_eq!(
+                commands(&rx),
+                [(
+                    EPOCH,
+                    "session.move",
+                    json!({"session_id":"second", "before_session_id":"s"})
+                )]
+            );
+        }
+        assert!(switcher_open(&rt));
+        assert_eq!(rt.state.model().sessions[1].session_id, "second");
     }
 }
 
