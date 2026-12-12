@@ -100,6 +100,8 @@ mod shared_hosts_tests;
 mod shortcut_cache_tests;
 #[path = "shortcuts_page_tests.rs"]
 mod shortcuts_page_tests;
+#[path = "sidebar_tests.rs"]
+mod sidebar_tests;
 #[path = "slots_tests.rs"]
 mod slots_tests;
 #[path = "sound_tests.rs"]
@@ -594,7 +596,7 @@ fn host_plus_creates_on_its_own_host_at_once_with_its_shell() {
     let mut rt = runtime(ws);
     assert!(has(&rt, "host-new-session:0") && has(&rt, "host-new-session:1"));
     assert!(!has(&rt, "host-new-session:2"), "offline hosts have no +");
-    assert!(has(&rt, "host-new-session-slot:2"), "but keep its slot");
+    assert!(has(&rt, "retry-host:2"), "Retry owns the offline slot");
 
     click(&mut rt, "host-new-session:1");
     assert_eq!(creates(&other), [(None, Some("zsh".to_owned()))]);
@@ -715,6 +717,10 @@ fn the_empty_host_row_collapses_with_its_host() {
     ws.hosts[1].model.connected = true;
     let mut rt = runtime(ws);
     assert!(has(&rt, "new-session-on:1"));
+    assert!(
+        !has(&rt, "host-new-session:1"),
+        "one create target while expanded"
+    );
     click(&mut rt, "host-disclosure:1");
     // Let the leaving row finish its exit.
     for _ in 0..90 {
@@ -722,7 +728,7 @@ fn the_empty_host_row_collapses_with_its_host() {
     }
     assert!(rt.state.settings.hosts[1].collapsed);
     assert!(!has(&rt, "new-session-on:1"), "collapsing hides the row");
-    assert!(has(&rt, "host-new-session:1"), "the header + stays");
+    assert!(has(&rt, "host-new-session:1"), "the header + takes over");
     click(&mut rt, "host-disclosure:1");
     assert!(has(&rt, "new-session-on:1"), "expanding brings it back");
     std::fs::remove_file(&rt.state.settings_path).ok();
