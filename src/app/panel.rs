@@ -595,8 +595,8 @@ pub struct Panel {
     pub tab: Option<TabTarget>,
     pub back: Option<Box<Panel>>,
     pub anchor: Option<(f32, f32)>,
-    /// The key of the control this list was opened from (a Settings `value_popup`): the list
-    /// is placed against it and drawn over the panel in `back`.
+    /// The trigger to return focus to. A list also uses it as the anchor
+    /// for positioning the popup over its parent in `back`.
     pub anchor_to: Option<String>,
     /// A switcher row being renamed in place, and its field.
     pub rename: Option<(SessionTarget, TextEdit)>,
@@ -1022,6 +1022,15 @@ impl Workspace {
         entries
     }
 
+    fn host_picker_detail(&self, host: usize) -> String {
+        if self.hosts[host].model.connected {
+            super::server_page::address(&self.settings.hosts[host].endpoint)
+                .unwrap_or_else(|| "Endpoint format not shown".into())
+        } else {
+            "Offline".into()
+        }
+    }
+
     /// This machine (a Unix socket) or a remote server.
     pub fn host_icon(&self, index: usize) -> &'static rune::Icon {
         if self.settings.hosts[index].endpoint.starts_with("unix://") {
@@ -1176,6 +1185,7 @@ impl Workspace {
                         Intent::SwitchHost(i),
                     );
                     entry.current = i == self.active;
+                    entry.detail = self.host_picker_detail(i);
                     // The host's identity: a wake that renames or removes hosts never hands
                     // Enter another one.
                     entry.id = Some(format!("host:{}", self.hosts[i].id.0).into());
@@ -1212,6 +1222,7 @@ impl Workspace {
                     // moves the pane into a tab the keyboard did not pick.
                     let row = format!("move-to:{id}");
                     let mut entry = Entry::new(title, "", "", Intent::MovePaneTo(id));
+                    entry.followup = false;
                     entry.id = Some(row.into());
                     let key = matching::label(&query, &mut entry)?;
                     Some((entry, key))
@@ -1230,11 +1241,7 @@ impl Workspace {
                 .map(|(i, h)| {
                     let mut e = Entry::new(
                         self.settings.hosts[i].label.clone(),
-                        if h.model.connected {
-                            ""
-                        } else {
-                            "Offline — retry in session menu"
-                        },
+                        self.host_picker_detail(i),
                         "",
                         Intent::CreateOn(i, (!name.is_empty()).then(|| name.clone())),
                     );

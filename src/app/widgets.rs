@@ -105,7 +105,7 @@ pub enum Pill {
     Warning,
 }
 
-/// A pill button: accent gradient (primary), chip (neutral) or tinted (danger, warning). Shows a
+/// A flat button, solid for primary actions and tinted for other actions. Shows a
 /// 2pt accent focus ring outside its shape when focused from the keyboard. Enter presses it
 /// while it has the keyboard on Linux and Windows (see
 /// [`RETURN_PRESSES_FOCUSED`](super::platform::keys::RETURN_PRESSES_FOCUSED)); Space presses it
@@ -121,25 +121,33 @@ pub fn pill(
         Pill::Primary => (
             rgb(on_accent()),
             row()
-                .linear_gradient(1.9, [(0., rgb(accent())), (1., rgb(palette().button_end))])
-                .box_shadow(shadow(0., 6., 18., rgb(accent()).alpha(0.25)))
-                .box_shadow(inset(1., Color::WHITE.alpha(0.35))),
+                .fill(rgb(accent()))
+                .hover(tint(0.08))
+                .press(Color::BLACK.alpha(0.10)),
         ),
-        Pill::Neutral => (rgb(ink()), chip(row()).hover(tint(0.09))),
-        Pill::Danger => (
-            rgb(danger()),
+        Pill::Neutral => (
+            rgb(ink()),
             row()
-                .fill(rgb(danger()).alpha(0.1))
-                .border(1., rgb(danger()).alpha(0.35))
-                .hover(rgb(danger()).alpha(0.16)),
+                .fill(tint(0.06))
+                .border(1., border_strong())
+                .hover_fill(tint(0.10))
+                .press_fill(tint(0.14)),
         ),
-        Pill::Warning => (
-            rgb(warning()),
-            row()
-                .fill(rgb(warning()).alpha(0.1))
-                .border(1., rgb(warning()).alpha(0.4))
-                .hover(rgb(warning()).alpha(0.18)),
-        ),
+        Pill::Danger | Pill::Warning => {
+            let (tone, fg) = if kind == Pill::Danger {
+                (rgb(danger()), danger_on_tint())
+            } else {
+                (rgb(warning()), warning_on_tint())
+            };
+            (
+                rgb(fg),
+                row()
+                    .fill(tone.alpha(0.12))
+                    .border(1., tone.alpha(0.35))
+                    .hover_fill(tone.alpha(0.16))
+                    .press_fill(tone.alpha(0.20)),
+            )
+        }
     };
     let press = std::rc::Rc::new(f);
     let on_press = press.clone();
@@ -150,11 +158,11 @@ pub fn pill(
         .h(height)
         .px(if height < 28. { 10. } else { 14. })
         .center()
-        .radius(height / 2.)
+        .radius(if height <= 26. { 6. } else { 8. })
         .continuous_corners()
         .cursor(Cursor::Pointer)
         .focusable(true)
-        .focus_ring(2., 2., rgb(accent()))
+        .focus_ring(2., 2., rgb(palette().focus_border))
         .on_press(move |s: &mut Workspace, tx: &mut Tx| on_press(s, tx))
         .child(
             text(label.to_owned())
@@ -206,11 +214,13 @@ pub struct Row<'a> {
     pub keys: &'a [Vec<String>],
     pub height: f32,
     pub check: Option<bool>,
-    pub followup: bool,
+    /// None omits the column; Some(false) reserves it to align hints with submenus.
+    pub chevron: Option<bool>,
     pub enabled: bool,
     /// A destructive row: its label is in `DANGER`, and its selection tints in `DANGER`.
     pub danger: bool,
     pub selected: bool,
+    pub search_focused: bool,
     /// Shown at the end in place of the detail, while the row is highlighted.
     pub actions: Option<El>,
     /// The room `actions` take ([`actions_room`]), kept beside an activity word on the rows
@@ -223,15 +233,14 @@ pub struct Row<'a> {
     pub hover_select: Option<fn(&mut Workspace, usize)>,
 }
 
-/// The width every list row keeps for its follow-up chevron, drawn or not, so the hints of a
-/// list end on one line.
+/// Width of the optional follow-up column.
 pub const CHEVRON_COLUMN: f32 = 14.;
-/// The room `count` [`row_action`] buttons take: 22 pt each, 2 pt gaps, and 4 pt given back
+/// The room `count` [`row_action`] buttons take: 26 pt each, 2 pt gaps, and 4 pt given back
 /// at the end.
 pub fn actions_room(count: usize) -> f32 {
     match count {
         0 => 0.,
-        n => n as f32 * 22. + (n - 1) as f32 * 2. - 4.,
+        n => n as f32 * 26. + (n - 1) as f32 * 2. - 4.,
     }
 }
 /// The height a [`separator`] takes in a list, its margins included.
@@ -262,6 +271,18 @@ pub fn highlight(id: &str, radius: f32, destructive: bool) -> El {
         .motion(SNAPPY)
 }
 
+/// The selection is subordinate to the focused search well. Without a field,
+/// the list itself carries the keyboard focus outline.
+pub fn list_highlight(id: &str, destructive: bool, search_focused: bool) -> El {
+    let tone = selection(destructive).1;
+    let background = highlight(id, 8., destructive);
+    if search_focused {
+        background.border(1., tone.alpha(0.32))
+    } else {
+        background.border(1.5, tone)
+    }
+}
+
 /// The characters of `label` a search matched (`highlights`, byte ranges), heavier than the
 /// rest and in a tone that keeps 4.5:1 on the row: the accent's, or `DANGER`'s on a
 /// destructive row, each moved toward `INK` where the palette needs it. A selected destructive
@@ -276,7 +297,7 @@ pub fn match_spans(
 ) -> Vec<Span> {
     let p = palette();
     let (weight, color) = match (enabled, danger, selected) {
-        (false, ..) => (600., p.muted),
+        (false, ..) => (600., p.muted_on_popover),
         (true, false, false) => (620., p.match_ink),
         (true, false, true) => (700., p.match_ink_selected),
         (true, true, false) => (620., p.match_danger),
@@ -304,9 +325,9 @@ pub fn list_row(
     // carry the colour and the label stays `INK`, which `DANGER` on its own tint cannot match
     // for contrast.
     let fg = rgb(if !r.enabled {
-        muted()
+        muted_on_popover()
     } else if r.danger && !r.selected {
-        danger()
+        danger_on_popover()
     } else {
         ink()
     });
@@ -321,6 +342,12 @@ pub fn list_row(
         None => secondary,
     });
     let hint = format!("{}:keys", r.key);
+    // Terminal themes put a check, swatch, label and palette name on one line.
+    let (padding, gap) = if r.surface == "themes" {
+        (5., 4.)
+    } else {
+        (9., 8.)
+    };
     let mut e = row()
         .key(r.key)
         .role("menuitem")
@@ -335,8 +362,8 @@ pub fn list_row(
         )
         .w_full()
         .h(r.height)
-        .px(9.)
-        .gap(8.)
+        .px(padding)
+        .gap(gap)
         .center_y()
         .help_when_truncated(if r.detail.is_empty() {
             r.label.to_owned()
@@ -346,21 +373,15 @@ pub fn list_row(
     // The highlight's slot is always there, so the row's other children keep their places
     // (and don't animate) as it comes and goes.
     e = e.child(if r.selected {
-        let highlight = highlight(&format!("sel:{}", r.surface), 8., r.danger);
-        if r.activity.is_some() {
-            // The search field owns keyboard focus while the row is its active descendant.
-            highlight.border(1., rgb(accent()).alpha(0.32))
-        } else if r.surface == "host-filter" {
-            highlight.border(1.5, rgb(accent()))
-        } else {
-            highlight
-        }
+        list_highlight(&format!("sel:{}", r.surface), r.danger, r.search_focused)
     } else {
         el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
     });
-    if r.enabled && r.surface == "activity" {
-        // Regrouping can scroll a different row under a parked pointer. Only a
-        // free move over the list should take the selection from the keyboard.
+    let fonts = r.surface == "fonts";
+    if r.enabled && (fonts || r.surface == "activity") {
+        use super::panel::PanelKind;
+        // Regrouping Activity or resizing the font picker can scroll another row
+        // under a parked pointer. Only a free move takes the keyboard selection.
         e = e
             .cursor(Cursor::Pointer)
             .on_pointer_move_local(move |s: &mut Workspace, p, tx| {
@@ -369,7 +390,10 @@ pub fn list_row(
                     && !s.rearrange.holding()
                     && s.drop_hover.is_none()
                     && let Some(panel) = &mut s.panel
-                    && matches!(panel.kind, super::panel::PanelKind::Activity)
+                    && matches!(
+                        (fonts, &panel.kind),
+                        (true, PanelKind::Fonts(_)) | (false, PanelKind::Activity)
+                    )
                     && panel.selected != index
                 {
                     panel.selected = index;
@@ -468,9 +492,6 @@ pub fn list_row(
             label
         });
     let has_actions = r.actions.is_some();
-    // No row in Activity, Find a terminal or the host filter drills down.
-    let show_chevron_col = r.followup
-        || (r.activity.is_none() && r.surface != "host-filter" && r.detail_max_w.is_none());
     match r.actions.filter(|_| r.selected) {
         Some(actions) => {
             // A hint gives way to the actions; an activity word is news and stays.
@@ -481,7 +502,7 @@ pub fn list_row(
                 .child(el().pin(Some(0.), Some(0.), Some(0.), Some(0.)))
         }
         None => {
-            let e = e.child(match columns {
+            let trailing = match columns {
                 Some(columns) => columns,
                 // A word keeps its place when the row's actions come and go: the room
                 // they take, less the chevron column and one gap.
@@ -490,13 +511,19 @@ pub fn list_row(
                     .center_y()
                     .child(text(r.detail.to_owned()).font(medium(11.)).color(detail))
                     .child(el().w(r.actions_width - CHEVRON_COLUMN - 8.)),
+                None if r.keys.is_empty() && r.detail.is_empty() && r.activity.is_none() => {
+                    return e.children(r.chevron.map(|show| chevron(show, detail)));
+                }
                 None if r.keys.is_empty() => {
                     let mut state = text(r.detail.to_owned()).font(ui(11.)).color(detail);
                     if let Some(max_w) = r.detail_max_w {
-                        state = state
-                            .max_w(max_w)
-                            .truncate()
-                            .help_when_truncated(r.detail.to_owned());
+                        state = if matches!(r.surface, "hosts" | "switch-host") {
+                            state.truncate_middle()
+                        } else {
+                            state.truncate()
+                        }
+                        .max_w(max_w)
+                        .help_when_truncated(r.detail.to_owned());
                     }
                     if let Some(time) = r.activity.and_then(|a| a.elapsed.as_ref()) {
                         col().items_end().child(state).child(
@@ -517,18 +544,16 @@ pub fn list_row(
                         .key(hint)
                         .opacity(if r.enabled { 1. } else { 0.5 })
                 }
-            });
-            if show_chevron_col {
-                e.child(el().w(CHEVRON_COLUMN).child(if r.followup {
-                    glyph(&RIGHT, 13., detail)
-                } else {
-                    el()
-                }))
-            } else {
-                e
-            }
+            };
+            e.child(trailing)
+                .children(r.chevron.map(|show| chevron(show, detail)))
         }
     }
+}
+
+fn chevron(show: bool, detail: Color) -> El {
+    el().w(CHEVRON_COLUMN)
+        .children(show.then(|| glyph(&RIGHT, 13., detail)))
 }
 
 /// A small icon button inside a list row: pressing it never presses the row.
@@ -543,16 +568,17 @@ pub fn row_action(
         .role("button")
         .label(help.to_owned())
         .help(help.to_owned())
-        .size(22., 22.)
+        .size(26., 26.)
         .center()
         .radius(6.)
-        .hover(tint(0.1))
+        .fill(tint(0.06))
+        .hover(tint(0.12))
         .press(tint(0.14))
         .cursor(Cursor::Pointer)
         .preserve_focus_on_press(true)
         .tab_index(-1)
         .on_press(on_press)
-        .child(glyph(icon, 13., rgb(ink()).alpha(0.75)))
+        .child(glyph(icon, 13., rgb(muted_on_selected())))
 }
 
 /// A list's scroll thumb and its direction-aware hint, both driven from the scroll offset
@@ -572,6 +598,27 @@ impl Default for ScrollFx {
 }
 
 impl ScrollFx {
+    /// Track an auto-sized viewport. A positive inset puts the thumb inside
+    /// the right edge; a negative one moves it into an outside gutter.
+    pub fn auto_thumb(&self, inset: f32, width: f32) -> impl Fn(ScrollPos) + 'static {
+        let thumb = self.thumb.clone();
+        move |at| {
+            let [w, h] = at.viewport;
+            let max = at.max[1];
+            if max < 1. {
+                thumb.set([0.; 4]);
+            } else {
+                let length = (h * h / (h + max)).max(16.).min(h);
+                thumb.set([
+                    w - inset - width,
+                    (h - length) * at.offset[1] / max,
+                    width,
+                    length,
+                ]);
+            }
+        }
+    }
+
     pub fn watch(
         &self,
         width: f32,

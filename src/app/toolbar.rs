@@ -262,7 +262,7 @@ pub(super) fn identity(s: &Workspace, budget: &Budget) -> El {
         IDENTITY_SQUEEZED
     };
     let tight = narrow_bar(s)
-        && (s.bar_chips() != 0
+        && (s.bar_chips() != 0 && (has_tab_track(s) || !s.has_waiting_prompt())
             || !s.shown_pins().is_empty()
             || s.bar_room() < SMALLEST_BAR
             || floor < IDENTITY_MIN);

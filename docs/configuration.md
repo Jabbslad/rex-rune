@@ -115,9 +115,14 @@ these pages:
   default shell and generated titles.
 - **Shortcuts**, **Integrations** (Rex's skill and hooks for coding agents on this
   machine), **Notifications** (activity in tabs, desktop notifications, optional
-  sounds and which program changes notify), **Remote Hosts** (client label,
-  SSH agent picker on Linux/macOS, and add, edit or remove saved hosts),
-  **Updates** and **About**.
+  sounds and which program changes notify), **Remote Hosts** (saved hosts,
+  shared host list, SSH agent picker on Linux/macOS and client label),
+  **Updates**, **About** and **Experimental** (multi-server workspaces).
+
+Search Settings lists matching pages and individual controls. Select a control
+to scroll to it. A picker or confirmation leaves the page visible underneath.
+Escape returns to Settings without accepting the change. In **Remote Hosts**,
+**Add host…** is beside the Hosts heading, above the first saved host.
 
 A host's name, endpoint and default shell can also be edited from its sidebar
 header's right-click menu, from Edit host… in Commands, or from an offline
@@ -125,11 +130,12 @@ session's menu. Removing a host only stops this client connecting to it; its
 sessions keep running on the server. A changed endpoint connects to that server as
 a new host. How hosts are added is described in [Hosts and connections](hosts.md).
 
-**About** shows the app icon, version and how it was installed, the build commit
-and date, and for the active host, when connected, its Rex server's version, the
-negotiated API revision and the range of revisions the server supports. The
-server's version comes from one read-only `server.version` request on each
-connection (its status arrives with the session list); nothing is attached,
+**About** shows the app icon, version, installation method, build commit and date,
+and the selectable settings file path. For a connected host it also shows the
+Rex server's version, the negotiated API revision and the range of revisions
+the server supports. The server's version comes from one read-only
+`server.version` request on each connection (its status arrives with the
+session list). Nothing is attached,
 created or changed, and a server that doesn't answer is shown as not reported
 rather than guessed. **Copy version info** copies the client version, commit,
 build date, build channel (`official`, `nix` or `source`), OS and architecture,
@@ -537,9 +543,11 @@ Monospaced excludes proportional and mixed-spacing families; installed dual-widt
 CJK families count as fixed-pitch. **Font style** chooses the face of ordinary
 text. **Advanced font settings** has line height (−20% to +100%), character
 spacing (−3 to +12 points, or −30% to +100%), program bold/italic rendering, and an
-ordered fallback list with Add, Move up/down and Remove. The new subpage
-participates in Settings search and Back/Forward history. Family changes take
-effect when you reopen the client; they do not restart the server or its sessions.
+ordered fallback list with Add, Move up/down and Remove. Switch between **pt**
+and **%** beside the spacing value. Tab switches between monospaced and all
+families while the picker is open. The subpage participates in Settings search
+and Back/Forward history. Family changes take effect when you reopen the
+client. The server and its sessions keep running.
 The initial family is `JetBrainsMono Nerd Font`. An unavailable family uses SF
 Mono, else Menlo, on macOS; Cascadia Mono, else Consolas, on Windows; and bundled
 IBM Plex Mono on Linux, keeping the saved choice for when it is installed. Missing glyphs come from the named fallbacks in order,
@@ -584,14 +592,17 @@ yet, so until it does, OMP's row changes Pi's skill: installing or removing it f
 one does the same for the other. Each agent's row shows its state as a chip
 (Installed, Update available, Not installed, Not found, Conflict or Unreadable)
 beside the actions that state allows, and a skill several agents share is noted
-once under the list. Every change is previewed with a dry run first, including
-every agent affected by that shared skill. "Let agents name sessions" is passed to
+once under the list. **Check again** refreshes the list. Every change is
+previewed with a dry run first, showing the operations, paths and agents
+affected by that shared skill. "Let agents name sessions" is passed to
 every setup explicitly.
 
 Settings → Notifications holds the activity-in-tabs switch, per-kind desktop
-notification switches, the mute rules and optional sounds. Its desktop-service
-section checks the platform's notification service on page open and offers **Send
-test notification**; see [notification quality](parity-2026-11/M3.4-notification-quality.md).
+notification switches, the mute rules and optional sounds. If the sound check
+fails, **Unavailable** appears and **Play** is disabled. The sounds switch stays
+usable. Reopen Notifications to check again. The desktop-service section checks
+the platform's notification service on page open and offers **Send test
+notification**. See [notification quality](parity-2026-11/M3.4-notification-quality.md).
 On macOS it reports the bundle and permission state in macOS's own words; see
 [the M11 record](parity-2026-11/M11-macos-notifications.md). Optional sounds are
 described in [sounds](parity-2026-11/M3.4-sounds.md).

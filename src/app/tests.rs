@@ -1856,6 +1856,18 @@ fn runtime_at(ws: Workspace, size: (f32, f32)) -> Runtime<Workspace> {
     headless(ws, size, None)
 }
 
+fn assert_popup_shadow(rt: &Runtime<Workspace>, frame: &str, content: &str) {
+    let elements = rt.elements();
+    let get = |key| {
+        elements
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap()
+    };
+    assert!(!get(frame).clips && get(content).clips);
+    assert!(!rt.presented_pose(frame).unwrap().shadows().is_empty());
+}
+
 /// [`runtime`] with the app's poll hook, which a headless runtime otherwise lacks: every frame
 /// runs `app::poll` as the app's loop does, so a list scrolls its selection into view, the
 /// active tab is revealed and notices and timers expire without a test calling it by hand.
@@ -1882,6 +1894,20 @@ fn headless(
     rt
 }
 
+fn assert_settings_under(rt: &Runtime<Workspace>) {
+    let elements = rt.elements();
+    let frame = elements
+        .iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("settings-frame"))
+        .expect("Settings remains mounted underneath");
+    assert!(frame.inert && frame.visible[3] > 0.);
+    assert!(
+        !elements
+            .iter()
+            .any(|e| e.focused && e.path.starts_with(&frame.path))
+    );
+}
+
 fn focused(rt: &Runtime<Workspace>) -> Option<String> {
     rt.elements()
         .into_iter()
@@ -1897,6 +1923,43 @@ fn press(rt: &mut Runtime<Workspace>, key: Key) {
     for _ in 0..3 {
         rt.frame(1. / 60.);
     }
+}
+
+#[test]
+fn keyboard_close_keeps_the_safe_answer_and_never_types_into_the_terminal() {
+    let (mut ws, host) = tabbed_workspace("split");
+    let (sender, pty) = flume::unbounded();
+    live_terminal(&mut ws, "block:b", &sender);
+    let mut rt = runtime_at(ws, (640., 480.));
+    for answer in [Key::Escape, Key::Enter, Key::Tab] {
+        rt.key(KeyEvent {
+            key: Key::Text("W".into()),
+            mods: Mods {
+                ctrl: true,
+                shift: true,
+                ..Mods::default()
+            },
+        });
+        rt.frame(1. / 60.);
+        assert!(
+            focused(&rt).is_some_and(|p| p.ends_with("cancel-close")),
+            "first frame"
+        );
+        press(&mut rt, answer.clone());
+        if answer == Key::Tab {
+            assert!(focused(&rt).is_some_and(|p| p.ends_with("confirm-close")));
+            press(&mut rt, Key::Escape);
+        }
+        assert!(rt.state.panel.is_none());
+        assert!(requests(&host).is_empty());
+        assert!(sent_keys(&pty).is_empty());
+    }
+    press(&mut rt, Key::Enter);
+    assert_eq!(
+        sent_keys(&pty).len(),
+        1,
+        "the terminal receives Enter after dismissal"
+    );
 }
 
 #[test]
@@ -2495,6 +2558,8 @@ fn the_theme_picker_filters_declares_to_every_host_and_returns_to_settings() {
         rt.state.panel.as_ref().map(|p| &p.kind),
         Some(PanelKind::Themes)
     ));
+    assert_eq!(rt.state.theme_swatches["Rex Test Mocha"][0], 0x1e1e2e);
+    assert_eq!(rt.state.theme_swatches["Paper"][0], 0xf2eede);
     let rows = |ws: &Workspace| {
         ws.entries()
             .into_iter()
@@ -3341,9 +3406,11 @@ fn integrations_list_agents_and_preview_changes_before_making_them() {
         .filter_map(|e| e.text)
         .collect::<Vec<_>>()
         .join("\n");
+    assert_settings_under(&rt);
     // The shared skill names every agent it affects, not only the one asked for.
     assert!(
-        lines.contains("Create skill /home/user/.agents/skills/rex · Codex, OpenCode, Pi, OMP"),
+        element_text(&rt, "agent-step:0").join(" ")
+            == "Create skill /home/user/.agents/skills/rex · Codex, OpenCode, Pi, OMP",
         "{lines}"
     );
     assert!(
@@ -3358,6 +3425,51 @@ fn integrations_list_agents_and_preview_changes_before_making_them() {
         rt.state.panel.as_ref().map(|p| &p.kind),
         Some(PanelKind::Settings)
     ));
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn cancelling_an_agent_preview_returns_to_the_button_after_the_dry_run() {
+    use super::integrations::AgentChange;
+    let home = omp_home("preview-return");
+    let mut rt = integrations_open(Ok(SKILL_STATUS.into()), omp_at(&home));
+    let trigger = "agent-setup:codex";
+    rt.update(|_, tx| tx.focus(trigger, true));
+    click(&mut rt, trigger);
+    let scroll = rt.state.settings_nav.offset().get();
+    rt.update(|s, _| {
+        s.show_agent_preview(
+            AgentChange::Setup {
+                agents: vec!["codex".into()],
+                force: false,
+            },
+            Ok(SKILL_SETUP_CODEX.into()),
+        )
+    });
+    for _ in 0..30 {
+        rt.frame(1. / 60.);
+    }
+    assert_settings_under(&rt);
+    press(&mut rt, Key::Escape);
+    for _ in 0..30 {
+        rt.frame(1. / 60.);
+    }
+    assert_eq!(rt.state.settings_nav.offset().get(), scroll);
+    assert!(
+        focused(&rt).is_some_and(|p| p.ends_with(trigger)),
+        "{:?}",
+        focused(&rt)
+    );
+    assert_eq!(
+        rt.state
+            .integrations
+            .ran
+            .iter()
+            .filter(|args| args.iter().any(|arg| arg == "--dry-run"))
+            .count(),
+        1
+    );
+    std::fs::remove_dir_all(home).ok();
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
@@ -3444,7 +3556,8 @@ fn removing_omp_previews_that_pi_loses_the_skill_too() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
-        lines.contains("Remove skill /home/user/.agents/skills/rex · Codex, OpenCode, Pi, OMP"),
+        element_text(&rt, "agent-step:0").join(" ")
+            == "Remove skill /home/user/.agents/skills/rex · Codex, OpenCode, Pi, OMP",
         "{lines}"
     );
     assert!(
@@ -4857,6 +4970,29 @@ fn ssh_install_unrecognized_prompt_has_only_stop_and_copy() {
 }
 
 #[test]
+fn disconnected_host_recovery_names_the_host_and_opens_the_existing_controls() {
+    for (key, edit) in [("empty-edit-host", true), ("empty-switch-host", false)] {
+        let mut ws = workspace_hosts(2);
+        ws.settings.hosts[0].label = "Build host".into();
+        let rx = capture_host(&mut ws, 0);
+        let mut rt = runtime_at(ws, (640., 480.));
+        assert_eq!(element_text(&rt, "empty-title"), ["Build host unavailable"]);
+        click(&mut rt, key);
+        let panel = &rt.state.panel.as_ref().expect("recovery surface").kind;
+        if edit {
+            assert!(matches!(
+                panel,
+                PanelKind::Form(super::panel::Form::EditHost(0))
+            ));
+        } else {
+            assert!(matches!(panel, PanelKind::SwitchHost));
+        }
+        press(&mut rt, Key::Escape);
+        assert!(rx.try_iter().next().is_none());
+    }
+}
+
+#[test]
 fn ssh_start_is_explicit_one_shot_and_defaults_to_not_now() {
     if rex_rune::platform::local::require_ssh().is_err() {
         return;
@@ -4865,7 +5001,7 @@ fn ssh_start_is_explicit_one_shot_and_defaults_to_not_now() {
     ws.settings.hosts[0].endpoint = "ssh://work-alias".into();
     ws.hosts[0].model.ssh_problem = Some(ssh_facts("Linux", 1000, true));
     let commands = capture_host(&mut ws, 0);
-    let mut rt = runtime(ws);
+    let mut rt = runtime_at(ws, (640., 480.));
     assert!(has(&rt, "offer-ssh-start"));
     assert!(rt.state.ssh_setup.ran.is_empty());
     click(&mut rt, "offer-ssh-start");
@@ -4873,6 +5009,18 @@ fn ssh_start_is_explicit_one_shot_and_defaults_to_not_now() {
         rt.state.panel.as_ref().unwrap().kind,
         PanelKind::StartSsh { .. }
     ));
+    for _ in 0..40 {
+        rt.frame(1. / 60.);
+    }
+    let details = pane_verb_tests::rect(&rt, "ssh-start-details");
+    assert!(pane_verb_tests::rect(&rt, "ssh-start-thumb")[3] > 0.);
+    for key in ["copy-ssh-start", "copy-ssh-version", "copy-ssh-server"] {
+        let button = pane_verb_tests::rect(&rt, key);
+        assert!(
+            button[1] >= details[1] && button[1] + button[3] <= details[1] + details[3],
+            "{key}: {button:?} in {details:?}"
+        );
+    }
     let copy = element_text(&rt, "dialog").join("\n");
     assert!(
         copy.contains("loginctl enable-linger")
@@ -5148,6 +5296,12 @@ fn ssh_setup_does_not_offer_for_auth_errors_custom_sockets_or_stale_hosts() {
 #[test]
 fn discovered_listeners_are_reviewed_before_connecting() {
     let mut ws = workspace();
+    ws.open_panel(PanelKind::Discover, "Add host", &[("Search", "", "")]);
+    ws.apply_scan(0, Ok(vec![]));
+    assert_eq!(
+        ws.discovery_empty_message(),
+        "No other machines found on your tailnet."
+    );
     ws.apply_scan(0, Ok(tailnet()));
     ws.apply_probe(
         0,
@@ -5169,6 +5323,12 @@ fn discovered_listeners_are_reviewed_before_connecting() {
             .contains("not reachability or permission checks")
     );
     let before = ws.settings.hosts.len();
+    let mut rt = runtime_at(ws, (640., 480.));
+    for _ in 0..30 {
+        rt.frame(1. / 60.);
+    }
+    assert_eq!(pane_verb_tests::rect(&rt, "machine-listeners:2")[3], 18.);
+    let mut ws = rt.state;
     ws.add_machine(2, &mut rune::Tx::default());
     assert_eq!(ws.settings.hosts.len(), before);
     let panel = ws.panel.as_ref().unwrap();
@@ -5545,6 +5705,7 @@ fn escape_walks_back_from_a_machine_form_to_the_list_and_settings() {
     );
     ws.perform(Intent::MachineForm(3), &mut tx);
     let mut rt = runtime(ws);
+    assert_settings_under(&rt);
     assert!(matches!(
         rt.state.panel.as_ref().unwrap().kind,
         PanelKind::Form(Form::AddSsh(3))
@@ -5554,6 +5715,7 @@ fn escape_walks_back_from_a_machine_form_to_the_list_and_settings() {
         matches!(rt.state.panel.as_ref().unwrap().kind, PanelKind::Discover),
         "Escape on the form returns to the list"
     );
+    assert_settings_under(&rt);
     press(&mut rt, Key::Escape);
     assert!(
         matches!(rt.state.panel.as_ref().unwrap().kind, PanelKind::Settings),
@@ -5855,6 +6017,8 @@ fn update_notice_toast_opens_whats_new_dismisses_for_version_and_resurfaces_on_n
         "toast carries pacman channel command: {toast_texts:?}"
     );
 
+    assert_eq!(&pane_verb_tests::rect(&rt, "rex-update")[2..], &[14., 14.]);
+    assert_eq!(pane_verb_tests::rect(&rt, "toast-update")[2], 340.);
     click(&mut rt, "toast-update-whats-new");
     assert_eq!(
         std::mem::take(&mut rt.state.opened_links),

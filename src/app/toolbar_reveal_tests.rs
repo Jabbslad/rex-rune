@@ -844,6 +844,10 @@ fn notices_keep_to_the_corner_whether_or_not_the_toolbar_is_there() {
         let (mut rt, _host, _sent) = drawn("single", toolbar);
         rt.update(|s, _| s.inform("Copied"));
         settle(&mut rt);
+        let header = rect(&rt, "pane-header:block:a");
+        assert_eq!(rect(&rt, "toasts")[1], top.max(header[1] + header[3] + 6.));
+        rt.update(|s, _| s.settings.pane_header = rex_rune::settings::PaneHeader::Hidden);
+        settle(&mut rt);
         assert_eq!(rect(&rt, "toasts")[1], top, "{toolbar:?}");
         if toolbar == ToolbarBehavior::Hidden {
             rt.update(|s, _| s.toggle_toolbar());

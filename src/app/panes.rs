@@ -6,6 +6,7 @@
 //! Cards spring when the layout changes; the terminal grid inside never animates.
 use super::{
     activity::{PaneProgram, pane_activity, progress_bar, tab_progress, tab_word},
+    dialogs::Toasts,
     drag, find, floating_drag, pane_focus,
     pane_header::{self, Placement, full_bleed},
     panel::{Form, Intent, PanelKind},
@@ -482,6 +483,7 @@ fn pane_card(
     input: bool,
     card_bleed: bool,
     faded: bool,
+    toasts: &mut Option<Toasts>,
 ) -> (El, Option<[f32; 2]>) {
     let floating = layers::layer_of(window, block).is_some_and(layers::floating);
     let flat = card_bleed || cx.id.is_some() && !floating;
@@ -505,6 +507,21 @@ fn pane_card(
         placement => placement,
     };
     let headed = placement == Placement::Row;
+    if let Some(stack) = toasts
+        && matches!(placement, Placement::Row | Placement::Floating)
+    {
+        let edge = if placement == Placement::Floating && !bleed {
+            1.
+        } else {
+            0.
+        };
+        stack.avoid([
+            cx.area[0] + rect[0],
+            cx.area[1] + rect[1] + pane_header::clearance_in(cx.area, rect) + edge,
+            rect[2],
+            height,
+        ]);
+    }
     let id = block.to_owned();
     let (drop_id, hover_id) = (block.to_owned(), key.clone());
     let focused = matches!(state, CardState::Focused);
@@ -1014,6 +1031,15 @@ fn pane_card(
                         cell: m.cell,
                         lowered: retry.is_some(),
                     };
+                    if let Some(stack) = toasts {
+                        let [x, y, w, h] = pane.bar(t.find.corner);
+                        stack.avoid([
+                            cx.area[0] + rect[0] + side + x,
+                            cx.area[1] + rect[1] + above + y,
+                            w,
+                            h,
+                        ]);
+                    }
                     content
                         .child(find::apron(block, t, pane, fill))
                         .child(find::bar(s, block, &key, edit, t, pane))
@@ -1062,6 +1088,14 @@ fn pane_card(
         } else {
             top + height + 4.
         };
+        if let Some(stack) = toasts {
+            stack.avoid([
+                cx.area[0] + rect[0],
+                cx.area[1] + rect[1] + y,
+                rect[2] - 12.,
+                22.,
+            ]);
+        }
         c.child(strip.pin(None, Some(y), Some(12.), None))
     } else {
         c
@@ -1182,9 +1216,10 @@ fn empty_in(s: &Workspace, cx: SlotCtx<'_>) -> El {
             }));
     }
     let model = s.model();
+    let unavailable = format!("{} unavailable", s.settings.hosts[s.active].label);
     let (title, detail, label, intent) = if !model.connected {
         (
-            "Host unavailable",
+            unavailable.as_str(),
             model.status.clone(),
             "Retry connection",
             Intent::Retry,
@@ -1250,55 +1285,81 @@ fn empty_in(s: &Workspace, cx: SlotCtx<'_>) -> El {
         el()
     };
     col().key("empty").w_full().h_full().center().child(
-        glass(
-            col()
-                .w_frac(0.94)
-                .max_w(420.)
-                .padding(28.)
-                .gap(12.)
-                .items_center(),
-            16.,
-            false,
-        )
-        .child(super::widgets::app_logo(s, 44.))
-        .child(text(title).font(strong(18.)).color(rgb(ink())))
-        .child(
-            text(detail)
-                .font(ui(13.))
-                .color(rgb(muted()))
-                .wrap()
-                .max_w(360.)
-                .align(rune::Align::Center),
-        )
-        .child(el().h(4.))
-        .child(
-            row()
-                .gap(8.)
-                .child(
-                    pill(
-                        "empty-action",
-                        label,
-                        Pill::Primary,
-                        32.,
-                        move |s: &mut Workspace, tx: &mut Tx| {
-                            s.perform(intent.clone(), tx);
-                            tx.blur();
-                        },
+        col()
+            .w_frac(0.94)
+            .max_w(420.)
+            .px(12.)
+            .gap(12.)
+            .items_center()
+            .children(s.logo.is_some().then(|| super::widgets::app_logo(s, 44.)))
+            .child(
+                text(title)
+                    .key("empty-title")
+                    .font(strong(17.))
+                    .color(rgb(ink()))
+                    .max_w(360.)
+                    .truncate()
+                    .help_when_truncated(title.to_owned()),
+            )
+            .child(
+                text(detail)
+                    .font(ui(13.))
+                    .color(rgb(muted()))
+                    .wrap()
+                    .max_w(360.)
+                    .align(rune::Align::Center),
+            )
+            .child(el().h(4.))
+            .child(
+                row()
+                    .gap(8.)
+                    .child(
+                        pill(
+                            "empty-action",
+                            label,
+                            Pill::Primary,
+                            32.,
+                            move |s: &mut Workspace, tx: &mut Tx| {
+                                s.perform(intent.clone(), tx);
+                                tx.blur();
+                            },
+                        )
+                        .preserve_focus_on_press(true),
                     )
-                    .preserve_focus_on_press(true),
-                )
-                .children((model.connected && model.selected.is_some()).then(|| {
-                    pill(
-                        "empty-close-session",
-                        "Close session",
-                        Pill::Neutral,
-                        32.,
-                        Workspace::close_session_on_screen,
-                    )
-                    .preserve_focus_on_press(true)
-                })),
-        )
-        .child(setup),
+                    .children((model.connected && model.selected.is_some()).then(|| {
+                        pill(
+                            "empty-close-session",
+                            "Close session",
+                            Pill::Neutral,
+                            32.,
+                            Workspace::close_session_on_screen,
+                        )
+                        .preserve_focus_on_press(true)
+                    })),
+            )
+            .children((!model.connected).then(|| {
+                let host = s.active;
+                let mut edit = pill(
+                    "empty-edit-host",
+                    "Edit host…",
+                    Pill::Neutral,
+                    28.,
+                    move |s, tx| s.perform(Intent::EditHost(host), tx),
+                );
+                if let Some(reason) = s.shared_write_blocked(host) {
+                    edit = edit.disabled(true).opacity(0.35).help(reason);
+                }
+                row().gap(8.).center().child(edit).child(pill(
+                    "empty-switch-host",
+                    "Switch host…",
+                    Pill::Neutral,
+                    28.,
+                    |s, tx| {
+                        super::actions::run(s, "client.host.switch", &serde_json::Value::Null, tx);
+                    },
+                ))
+            }))
+            .child(setup),
     )
 }
 
@@ -1349,12 +1410,12 @@ fn workspace_empty(s: &Workspace) -> El {
         .w_full()
         .h_full()
         .center()
-        .gap(10.)
+        .gap(12.)
         .px(16.)
         .child(
             text(format!("{name} is empty"))
                 .key("workspace-empty-title")
-                .font(strong(15.))
+                .font(strong(17.))
                 .color(rgb(ink()))
                 .truncate()
                 .max_w((w - 32.).max(0.)),
@@ -1362,7 +1423,7 @@ fn workspace_empty(s: &Workspace) -> El {
         .child(
             text(hint)
                 .key("workspace-empty-hint")
-                .font(ui(12.5))
+                .font(ui(13.))
                 .color(rgb(muted()))
                 .wrap()
                 .align(rune::Align::Center)
@@ -1395,7 +1456,7 @@ fn target_block(s: &Workspace) -> Option<String> {
 }
 
 /// `px` is device pixels per point, for drawing terminal box drawing on whole pixels.
-pub fn area(s: &Workspace, px: f32) -> El {
+pub fn area(s: &Workspace, px: f32, toasts: &mut Option<Toasts>) -> El {
     let m = Metrics { px, ..s.metrics() };
     let area = el()
         .key("panes")
@@ -1405,7 +1466,7 @@ pub fn area(s: &Workspace, px: f32) -> El {
         .on_layout(|s: &mut Workspace, r| s.on_workspace_layout(r));
     let area = s.rearrange.measure_canvas(area);
     if !s.multi_server_enabled() || !s.slots.in_workspace() {
-        return slot_area(s, s.slot_ctx(None).expect("active slot"), area, &m).0;
+        return slot_area(s, s.slot_ctx(None).expect("active slot"), area, &m, toasts).0;
     }
     if s.slots.is_empty_canvas() {
         return area.child(workspace_empty(s));
@@ -1416,6 +1477,14 @@ pub fn area(s: &Workspace, px: f32) -> El {
             continue;
         };
         let height = s.slot_header_height(rect);
+        if let Some(stack) = toasts {
+            stack.avoid([
+                s.slots.area[0] + rect[0],
+                s.slots.area[1] + rect[1],
+                rect[2],
+                height,
+            ]);
+        }
         let radius = if s.compact_slots() { 0. } else { CARD_RADIUS };
         let body = el()
             .key(format!("slot-body:{}:{}", id.0, cx.host_id.0))
@@ -1454,7 +1523,7 @@ pub fn area(s: &Workspace, px: f32) -> El {
         } else {
             outline.border(1., border_subtle())
         };
-        let (body, front) = slot_area(s, cx, body, &m);
+        let (body, front) = slot_area(s, cx, body, &m, toasts);
         let card = el()
             .key(format!("slot:{}", id.0))
             .absolute(rect[0], rect[1])
@@ -1576,17 +1645,27 @@ pub fn area(s: &Workspace, px: f32) -> El {
 }
 
 fn slot_button(key: String, label: &str, action: impl Fn(&mut Workspace, &mut Tx) + 'static) -> El {
+    let primary = key == "slot-empty-action";
     row()
+        .fill(tint(if primary { 0.08 } else { 0.04 }))
+        .border(
+            1.,
+            if primary {
+                border_strong()
+            } else {
+                border_subtle()
+            },
+        )
         .key(key)
         .role("button")
         .label(label.to_owned())
         .help(label.to_owned())
-        .h(22.)
-        .px(6.)
+        .h(26.)
+        .px(8.)
         .shrink()
         .min_w(0.)
         .center_y()
-        .radius(5.)
+        .radius(6.)
         .hover(tint(0.09))
         .cursor(Cursor::Pointer)
         .preserve_focus_on_press(true)
@@ -1867,7 +1946,13 @@ pub(super) fn focus_corners([x, y, w, h]: [f32; 4], size: [f32; 2], radius: f32)
 
 /// In a workspace only, the slot frame sits between the tiled body and
 /// the foreground (the keyboard outline, then floating layers and grips).
-fn slot_area(s: &Workspace, cx: SlotCtx<'_>, mut area: El, m: &Metrics) -> (El, Vec<El>) {
+fn slot_area(
+    s: &Workspace,
+    cx: SlotCtx<'_>,
+    mut area: El,
+    m: &Metrics,
+    toasts: &mut Option<Toasts>,
+) -> (El, Vec<El>) {
     let mut front = Vec::new();
     let Some(current) = cx.window.filter(|_| cx.id.is_none() || cx.model.connected) else {
         return (area.child(empty_in(s, cx)), front);
@@ -1937,6 +2022,7 @@ fn slot_area(s: &Workspace, cx: SlotCtx<'_>, mut area: El, m: &Metrics) -> (El, 
             is_focus && s.panel.is_none(),
             card_bleed,
             pane_focus::fades(fading, cx, current, &placement.block),
+            toasts,
         );
         if let Some([start, end]) = span {
             controls.push((
@@ -2010,7 +2096,10 @@ fn slot_area(s: &Workspace, cx: SlotCtx<'_>, mut area: El, m: &Metrics) -> (El, 
         };
         let d = divider.clone();
         let handle = divider_handle(
-            handle.key(format!("divider:{}", divider.key())),
+            // Follow the pane cards so the resize band stays on the seam during reflow.
+            handle
+                .key(format!("divider:{}", divider.key()))
+                .motion(SNAPPY),
             horizontal,
             dragging,
             flat,

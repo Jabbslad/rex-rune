@@ -78,7 +78,16 @@ pub struct DividerDrag {
     pub ratio: f64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum NoticeTone {
+    Info,
+    Warning,
+    Error,
+    Update,
+}
+
 pub struct Notice {
+    pub(super) tone: NoticeTone,
     pub id: u64,
     pub text: String,
     /// Errors stay until closed; information leaves after six seconds.
@@ -264,6 +273,8 @@ pub struct Workspace {
     pub theme_dirs: ThemeDirs,
     /// The Ghostty themes the theme picker lists, read when it opens.
     pub themes: Vec<ThemeInfo>,
+    /// Imported terminal swatches use the same derivation as Ghostty chrome themes.
+    pub theme_swatches: HashMap<String, [u32; 2]>,
     pub updates: super::updates::Updates,
     pub restart: std::sync::Arc<std::sync::Mutex<Option<PathBuf>>>,
     /// What this launch's downloads have told the person, and what finished rows may offer.
@@ -514,6 +525,7 @@ impl Workspace {
             chrome,
             theme_dirs,
             themes: Vec::new(),
+            theme_swatches: HashMap::new(),
             updates: Default::default(),
             restart: Default::default(),
             downloads: Default::default(),
@@ -1083,7 +1095,7 @@ impl Workspace {
             .is_some_and(|t| t.host == index && !self.target_exists(t))
         {
             self.close_panel(tx);
-            self.inform("That pane is no longer available.");
+            self.warn("That pane is no longer available.");
         }
         self.sync_tabs(index, tx);
         self.process_downloads(index, tx);
@@ -1443,11 +1455,15 @@ impl Workspace {
     }
 
     pub fn notify(&mut self, text: impl Into<String>) {
-        self.push_notice(text.into(), true);
+        self.push_notice(text.into(), NoticeTone::Error);
     }
 
     pub fn inform(&mut self, text: impl Into<String>) {
-        self.push_notice(text.into(), false);
+        self.push_notice(text.into(), NoticeTone::Info);
+    }
+
+    pub(super) fn warn(&mut self, text: impl Into<String>) {
+        self.push_notice(text.into(), NoticeTone::Warning);
     }
 
     /// Hand `uri` to the desktop's handler (`platform::open`), off the UI thread. A failure
@@ -1517,7 +1533,7 @@ impl Workspace {
         self.zoom_notice = Some(self.next_notice);
     }
 
-    fn push_notice(&mut self, text: String, sticky: bool) {
+    fn push_notice(&mut self, text: String, tone: NoticeTone) {
         if self.notices.iter().any(|n| n.text == text) {
             return;
         }
@@ -1525,7 +1541,8 @@ impl Workspace {
         self.notices.push(Notice {
             id: self.next_notice,
             text,
-            sticky,
+            tone,
+            sticky: tone == NoticeTone::Error,
             at: std::time::Instant::now(),
         });
         if self.notices.len() > 3 {
@@ -2207,7 +2224,20 @@ impl Workspace {
                 tx.instant();
             }
             Intent::ChooseTheme => {
-                self.themes = self.theme_dirs.list();
+                // Read each file once on open. Filtering and repainting just look up colours.
+                (self.themes, self.theme_swatches) = self
+                    .theme_dirs
+                    .read_all()
+                    .into_iter()
+                    .map(|(info, term)| {
+                        let palette = rex_rune::chrome_theme::derive::derive_from_terminal(
+                            &term,
+                            &Default::default(),
+                        );
+                        let swatch = (info.name.clone(), [palette.ground, palette.accent]);
+                        (info, swatch)
+                    })
+                    .unzip();
                 self.open_panel(
                     PanelKind::Themes,
                     "Terminal theme",
@@ -2726,7 +2756,7 @@ impl Workspace {
         let sessions = &self.hosts[target.host].model.sessions;
         let Some(position) = sessions.iter().position(|s| s.session_id == target.session) else {
             self.close_panel(tx);
-            self.inform("That session is no longer available.");
+            self.warn("That session is no longer available.");
             return;
         };
         match action {
@@ -2899,7 +2929,7 @@ impl Workspace {
     fn pane_action(&mut self, target: PaneTarget, action: PaneAction, tx: &mut Tx) {
         if !self.target_exists(&target) {
             self.close_panel(tx);
-            self.inform("That pane is no longer available.");
+            self.warn("That pane is no longer available.");
             return;
         }
         let request = |this: &mut Self, method: &str, mut payload: Value| {

@@ -391,6 +391,12 @@ fn switcher_rows_reorder_their_hosts_sessions_with_the_sidebars_request_and_stay
             down(&mut rt, from);
             motion(&mut rt, first);
             let bar = element(&rt, "drag-insertion");
+            for button in ["rename", "close"] {
+                assert!(!has(
+                    &rt,
+                    &format!("{button}:{}", source.trim_start_matches("entry:"))
+                ));
+            }
             let list = element(&rt, "results-scroll").rect;
             assert!((bar.rect[3] - 2. * scale).abs() < 0.01, "{:?}", bar.rect);
             assert!(bar.inert);
@@ -501,6 +507,12 @@ fn a_short_press_in_the_switcher_still_switches_and_its_buttons_never_arm_a_drag
     let over = at(&rt, &row, 0.4, 0.5);
     motion(&mut rt, over);
     let index = row.trim_start_matches("entry:");
+    for button in ["rename", "close"] {
+        assert_eq!(
+            &element(&rt, &format!("{button}:{index}")).rect[2..],
+            &[26., 26.]
+        );
+    }
     let pencil = at(&rt, &format!("rename:{index}"), 0.5, 0.5);
     let above = at(&rt, &switcher_row(&rt, 0, "s"), 0.5, 0.22);
     down(&mut rt, pencil);

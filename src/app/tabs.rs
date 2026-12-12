@@ -380,7 +380,7 @@ impl Workspace {
             .is_some_and(|t| t.host == index && self.tab_order(t).is_none())
         {
             self.close_panel(tx);
-            self.inform("That tab is no longer available.");
+            self.warn("That tab is no longer available.");
         }
     }
 
@@ -573,7 +573,7 @@ impl Workspace {
             if self.panel.is_some() {
                 self.close_panel(tx);
             }
-            self.inform("That tab is no longer available.");
+            self.warn("That tab is no longer available.");
             return;
         };
         let host = self.settings.hosts[target.host].label.clone();
