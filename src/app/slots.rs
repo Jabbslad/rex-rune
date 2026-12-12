@@ -238,6 +238,7 @@ pub struct SlotMenu {
 #[derive(Clone, Copy, Debug)]
 pub enum SlotAction {
     SplitPane(super::splits::SplitWay),
+    ClosePane,
     NewTab,
     SplitWorkspace(SplitAxis),
     Swap,
@@ -254,7 +255,7 @@ impl SlotMenu {
             && cx.window.and_then(|w| w.window_id.as_ref()) == self.window.as_ref()
     }
 
-    fn can_split_pane(&self, cx: SlotCtx<'_>) -> bool {
+    fn pane_is_current(&self, cx: SlotCtx<'_>) -> bool {
         self.live(cx)
             && cx.window.is_some_and(|w| {
                 w.focused_block_id == self.pane
@@ -314,9 +315,20 @@ impl Workspace {
                 self.focus_slot(menu.slot, tx);
                 self.split_workspace(axis, tx);
             }
-            SlotAction::SplitPane(way) if menu.can_split_pane(cx) => {
+            SlotAction::SplitPane(way) if menu.pane_is_current(cx) => {
                 self.focus_slot(menu.slot, tx);
                 self.perform(Intent::Split(way), tx);
+            }
+            SlotAction::ClosePane if menu.pane_is_current(cx) => {
+                if let Some(block) = menu.pane.as_deref() {
+                    super::pane_header::run(
+                        self,
+                        Some(menu.slot),
+                        block,
+                        super::panel::PaneAction::Close,
+                        tx,
+                    );
+                }
             }
             SlotAction::NewTab if menu.live(cx) => {
                 self.focus_slot(menu.slot, tx);
@@ -336,6 +348,7 @@ impl Workspace {
         let mut push = |label: &str, intent, enabled, section| {
             let mut row = Entry::new(label, "", "", intent).in_section(section);
             row.enabled = enabled;
+            row.danger = matches!(row.action, Intent::SlotAction(_, SlotAction::ClosePane));
             entries.push(row);
         };
         if menu.pane.is_some() {
@@ -346,7 +359,7 @@ impl Workspace {
                 push(
                     label,
                     aimed(SlotAction::SplitPane(way)),
-                    menu.can_split_pane(cx),
+                    menu.pane_is_current(cx),
                     0,
                 );
             }
@@ -381,6 +394,14 @@ impl Workspace {
         );
         push("Switch session…", Intent::SlotPicker(menu.slot), true, 2);
         push("Close slot", Intent::CloseSlot(menu.slot), true, 2);
+        if menu.pane.is_some() {
+            push(
+                "Close pane…",
+                aimed(SlotAction::ClosePane),
+                menu.pane_is_current(cx),
+                3,
+            );
+        }
         self.shortcut_details(&mut entries);
         entries
     }

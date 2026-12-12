@@ -1,7 +1,7 @@
 //! The pane area: server-placed terminals, flush inside workspace slots, each with a header
 //! (its program's glyph, label, activity, exception pill and the pane's buttons), drag handles
 //! in the gutters, and empty states. A tab with a single pane draws it edge to edge instead.
-//! Compact density removes card decorations and gaps from every placement. Where a header is,
+//! Compact density removes card decorations and gaps from tiled panes. Where a header is,
 //! and whether it is a row or floats over the terminal, is `pane_header`'s to say.
 //! Cards spring when the layout changes; the terminal grid inside never animates.
 use super::{
@@ -37,10 +37,10 @@ fn inner_in(s: &Workspace, area: [f32; 4]) -> [f32; 4] {
         return [0., 0., aw, ah];
     }
     [
-        MARGIN,
-        super::toolbar_reveal::top_margin(s),
-        (aw - 2. * MARGIN).max(0.),
-        (ah - MARGIN - super::toolbar_reveal::top_margin(s)).max(0.),
+        PANE_MARGIN,
+        PANE_MARGIN,
+        (aw - 2. * PANE_MARGIN).max(0.),
+        (ah - 2. * PANE_MARGIN).max(0.),
     ]
 }
 
@@ -116,46 +116,98 @@ enum CardState {
     Plain,
 }
 
+/// Return the header, any Retry below it and the horizontal span of its visible controls.
 #[allow(clippy::too_many_arguments)]
 fn header(
     s: &Workspace,
     cx: SlotCtx<'_>,
     window: &Window,
     block: &str,
-    width: f32,
+    [width, height]: [f32; 2],
     (focused, faded): (bool, bool),
     m: &Metrics,
     lead: f32,
-) -> El {
+) -> (El, Option<El>, Option<[f32; 2]>) {
     let label = pane_name_in(s, cx, window, block);
     let activity = pane_activity(cx.model, block);
     let word = pane_word_of(s, cx.model, block);
-    let chip = pane_header::zoomed_chip(window, block);
+    let chip = pane_header::zoomed_chip(cx, window, block);
     let id = block.to_owned();
     let menu_id = block.to_owned();
-    let fade = pane_header::header_opacity_in(s, &cx.key(block), faded);
+    let fade = pane_header::header_fades(s, focused, faded);
+    let name_color = if focused { ink() } else { muted() };
+    let count = pane_header::buttons(width);
+    let actions = pane_header::action_width(count);
+    let mut strip = strip_in(s, cx, block, width, m);
+    let measure = |retry| {
+        pane_header::extras(
+            word.as_ref().map(|(word, _)| word.as_ref()),
+            chip.is_some(),
+            retry,
+            width,
+        )
+    };
+    let mut extras = measure(strip.is_some());
+    let below = if strip.is_some() && pane_header::retry_below(width, lead, extras) {
+        extras = measure(false);
+        strip.take()
+    } else {
+        None
+    };
+    // The toolbar already shows Copy. Never let the second cue crowd out
+    // a button or the last few letters of the name.
+    let copying = cx.focused
+        && s.copy_mode_on(&cx.key(block))
+        && width >= lead + actions + pane_header::HEADER_TAIL + extras + 40. + 48.;
+    let extras = extras + if copying { 48. } else { 0. };
+    let tight = width < lead + actions + pane_header::HEADER_TAIL + extras + 40.;
+    // At the split limit even the pads and two tight gaps can push Close out.
+    let (lead, gap, tail) = if pane_header::retry_below(width, lead, 0.) {
+        (
+            0.,
+            0.,
+            ((width - actions) / 2.).clamp(0., pane_header::HEADER_TAIL),
+        )
+    } else {
+        (
+            lead,
+            if tight { 2. } else { pane_header::HEADER_GAP },
+            pane_header::HEADER_TAIL,
+        )
+    };
     let slot = cx.id;
     let key = cx.key(block);
     let h = row()
         .key(format!("pane-header:{block}"))
         .hover_group()
         .w_full()
-        .h(CARD_HEADER)
+        .h(height)
         // On a card the glyph clears the corner; edge to edge it lines up with the
         // terminal's text under it, and the name follows it.
         .pl(lead)
         // The trailing buttons stay clear of the card's 12 pt corner, where a hover fill
         // 4 pt from the edge all but touched the curve of the border.
-        .pr(pane_header::HEADER_TAIL)
-        .gap(pane_header::HEADER_GAP)
+        .pr(tail)
+        .gap(gap)
         .center_y()
         .preserve_focus_on_press(true);
+    let h = pane_header::watch(h, cx, block);
+    let touch_hide = s.settings.pane_header == PaneHeader::OnHover && s.header_reveal.pinned;
     let h = if cx.focused
         && let Some((host_id, layer_id)) = floating_drag::draggable_header(s, window, block)
     {
         // Clicks under the drag slop still focus the pane on release; drags send only
         // `ResizeLayer` and never fire an accidental focus press on a horizontal move.
-        floating_drag::attach_drag(h, host_id, layer_id, id, layers::Grip::Move)
+        let h = floating_drag::attach_drag(h, host_id, layer_id, id, layers::Grip::Move);
+        if touch_hide {
+            h.on_press(|s: &mut Workspace, tx: &mut Tx| {
+                if tx.touch_tap() {
+                    s.header_reveal.pinned = false;
+                }
+            })
+        } else {
+            h
+        }
     } else {
         let h = if cx.focused
             && drag::tiled_split(window)
@@ -164,7 +216,7 @@ fn header(
         {
             let item = drag::Item::Pane(cx.host_id, window.clone(), id.clone());
             let h = if s.rearrange.dimmed(&item) {
-                h.opacity(0.85)
+                h.opacity(drag::DIM)
             } else {
                 h
             };
@@ -175,6 +227,9 @@ fn header(
         h.on_press(move |s: &mut Workspace, tx: &mut Tx| {
             if let Some(slot) = slot {
                 s.focus_slot(slot, tx);
+            }
+            if touch_hide && tx.touch_tap() {
+                s.header_reveal.pinned = false;
             }
             s.clear_focus_history_walk();
             if s.focused_key().as_ref() != Some(&key) {
@@ -198,13 +253,7 @@ fn header(
     // draws, and the word, chip and reconnecting strip beside the name. A header too narrow
     // for all of them keeps its name and buttons instead, where the glyph would push Close out
     // of the pane or Retry over the buttons.
-    let strip = strip_in(s, cx, block, width, m);
-    let extras = pane_header::extras(
-        word.as_ref().map(|(word, _)| word.as_ref()),
-        chip.is_some(),
-        strip.as_ref().map(|_| label.as_str()),
-    );
-    let h = if pane_header::glyph_fits(width, lead, pane_header::buttons(width), extras) {
+    let h = if pane_header::glyph_fits(width, lead, count, extras) {
         let icons = tab_icons::icons_of(
             &[PaneProgram::of(cx.model, block)],
             s.settings.interface.tab_icon_count.min(1),
@@ -224,8 +273,12 @@ fn header(
         text(label.clone())
             .key(format!("pane-name:{block}"))
             .font(medium(11.5))
-            .color(rgb(if focused { ink() } else { muted() }).alpha(fade))
-            .group_color(rgb(if focused { ink() } else { muted() }))
+            .color(rgb(if fade {
+                palette().header_muted_faded
+            } else {
+                name_color
+            }))
+            .group_color(rgb(name_color))
             .truncate()
             .help_when_truncated(label)
             .shrink(),
@@ -234,32 +287,63 @@ fn header(
         Some(chip) => h.child(chip),
         None => h,
     };
-    // The label truncates first; the word always stays whole.
+    let h = h.children(copying.then(|| copy_tag(block)));
+    // At the split minimum even a zero-width name may not leave a whole
+    // status word. Keep its full accessible text and the buttons in bounds.
     let h = match &word {
-        Some(word) => h.child(pane_word_el(cx.model, block, word, 11.)),
+        Some(word) if pane_header::retry_below(width, lead, extras) => h.child(
+            pane_word_el(cx.model, block, word, 11.5)
+                .min_w(0.)
+                .shrink()
+                .truncate()
+                .help_when_truncated(word.0.to_string()),
+        ),
+        Some(word) => h.child(pane_word_el(cx.model, block, word, 11.5)),
         None => h,
     }
     .child(el().grow(1.));
+    let end = width - tail;
+    let start = end - actions;
+    let visible = focused || pane_header::revealed(s, cx, block, false);
+    let controls = if strip.is_some() {
+        Some([
+            start - gap - pane_header::retry_width(),
+            if visible { end } else { start - gap },
+        ])
+    } else {
+        visible.then_some([start, end])
+    };
     let h = match strip {
         Some(strip) => h.child(strip),
         None => h,
     };
     let h = match tab_progress(&activity).filter(|_| s.settings.notifications.show_in_tabs) {
-        Some(progress) => h.child(progress_bar(
-            format!("pane-progress:{block}"),
-            progress,
-            14.,
-        )),
+        Some(progress) => h.child(
+            progress_bar(format!("pane-progress:{block}"), progress, lead)
+                .pin(Some(lead), None, Some(actions + tail + gap), Some(0.))
+                .inert(),
+        ),
         None => h,
     };
-    h.child(pane_header::actions_in(
+    let h = h.child(pane_header::actions_in(
         s,
         cx,
         window,
         block,
         width,
         (focused, faded),
-    ))
+    ));
+    (h, below, controls)
+}
+
+fn copy_tag(block: &str) -> El {
+    el().key(format!("pane-copy:{block}"))
+        .h(18.)
+        .px(6.)
+        .center()
+        .radius(6.)
+        .fill(tint(KEYCAP_FILL))
+        .child(text("Copy").font(medium(10.5)).color(rgb(keycap_ink())))
 }
 
 fn pane_name_in(s: &Workspace, cx: SlotCtx<'_>, window: &Window, block: &str) -> String {
@@ -305,7 +389,7 @@ fn pane_word_el(
     let w = text(word.clone())
         .key(format!("pane-word:{block}"))
         .font(medium(size))
-        .color(rgb(*colour));
+        .color(rgb(chip_ink(*colour)));
     match pane_activity(model, block).msg.clone() {
         Some(msg) => w.help(msg),
         None => w,
@@ -320,64 +404,64 @@ pub(super) fn strip(s: &Workspace, block: &str, width: f32, m: &Metrics) -> Opti
 fn strip_in(s: &Workspace, cx: SlotCtx<'_>, block: &str, width: f32, m: &Metrics) -> Option<El> {
     let key = cx.key(block);
     let slot = cx.id;
-    let t = s.terminals.get(&key);
-    let status = t.map(|t| t.status());
-    let pill_label = status.as_ref().and_then(|st| {
-        let hidden = t.map_or(0, |t| t.hidden_rows(m.cell));
-        let rows = if hidden > 0 {
-            format!(
-                " · {hidden} row{} hidden",
-                if hidden == 1 { "" } else { "s" }
-            )
-        } else {
-            String::new()
-        };
-        (!st.live).then(|| (format!("Reconnecting · input paused{rows}"), "Retry"))
-    });
-    pill_label.map(|(msg, action)| {
-        let target = key.clone();
-        let status_text = status.map(|s| s.status).unwrap_or_default();
-        let mut p = row()
-            .key("strip")
-            .h(22.)
-            .pl(10.)
-            .pr(3.)
-            .gap(8.)
-            .center_y()
-            .radius(11.)
-            .fill(rgb(mix(warning(), card(), 0.1)))
-            .border(1., rgb(warning()).alpha(0.35))
+    let t = s.terminals.get(&key)?;
+    let status = t.status();
+    if status.live {
+        return None;
+    }
+    let hidden = t.hidden_rows(m.cell);
+    let mut reason = "Reconnecting · input paused".to_owned();
+    if hidden > 0 {
+        reason.push_str(&format!(
+            " · {hidden} row{} hidden",
+            if hidden == 1 { "" } else { "s" }
+        ));
+    }
+    let help = if status.status.is_empty() {
+        reason.clone()
+    } else {
+        format!("{reason} · {}", status.status)
+    };
+    let tone = rgb(palette().warning_on_chip);
+    let retry = row()
+        .key(format!("strip-action:{block}"))
+        .role("button")
+        .label(format!("Retry · {help}"))
+        .help(help.clone())
+        .h(22.)
+        .px(10.)
+        .center()
+        .radius(6.)
+        .fill(rgb(warning()).alpha(0.12))
+        .border(1., rgb(warning()).alpha(0.38))
+        .hover(rgb(warning()).alpha(0.18))
+        .cursor(Cursor::Pointer)
+        .preserve_focus_on_press(true)
+        .tab_index(-1)
+        .on_press(move |s: &mut Workspace, tx: &mut Tx| {
+            if let Some(slot) = slot {
+                s.focus_slot(slot, tx);
+            }
+            s.terminal_command(&key, Command::Reconnect);
+            tx.blur();
+        })
+        .child(text("Retry").font(medium(11.5)).color(tone));
+    if width < 260. {
+        return Some(retry);
+    }
+    let strip = row().key("strip").gap(8.).center_y();
+    let detail = |label| text(label).font(medium(11.5)).color(tone).help(help);
+    // The compact status fits in the reserved space. Only the longer
+    // explanation competes with the pane name for the remaining width.
+    let strip = if width < 360. {
+        strip.child(detail("Offline".to_owned()))
+    } else {
+        strip
             .shrink()
-            .min_w(0.);
-        if width >= 360. {
-            p = p.child(
-                text(msg)
-                    .font(medium(11.))
-                    .color(rgb(warning()))
-                    .truncate()
-                    .shrink()
-                    .help(status_text),
-            );
-        }
-        p.child(
-            pill(
-                &format!("strip-action:{block}"),
-                action,
-                Pill::Warning,
-                18.,
-                move |s: &mut Workspace, tx: &mut Tx| {
-                    if let Some(slot) = slot {
-                        s.focus_slot(slot, tx);
-                    }
-                    s.terminal_command(&target, Command::Reconnect);
-                    tx.blur();
-                },
-            )
-            .focusable(false)
-            .preserve_focus_on_press(true)
-            .tab_index(-1),
-        )
-    })
+            .min_w(0.)
+            .child(detail(reason).truncate().shrink())
+    };
+    Some(strip.child(retry))
 }
 
 pub(super) fn outlines(s: &Workspace, window: &Window, flat: bool) -> bool {
@@ -398,10 +482,17 @@ fn pane_card(
     input: bool,
     card_bleed: bool,
     faded: bool,
-) -> El {
+) -> (El, Option<[f32; 2]>) {
     let floating = layers::layer_of(window, block).is_some_and(layers::floating);
     let flat = card_bleed || cx.id.is_some() && !floating;
-    let bleed = flat || s.settings.pane_density == PaneDensity::Compact;
+    let compact = s.settings.pane_density == PaneDensity::Compact;
+    let bleed = !floating && (flat || compact);
+    let radius = if bleed { 0. } else { floating_drag::radius(s) };
+    let height = if cx.id.is_some() && !floating {
+        TILE_HEADER
+    } else {
+        CARD_HEADER
+    };
     let lead = pane_header::lead(s, flat);
     let key = cx.key(block);
     let slot = cx.id;
@@ -446,6 +537,17 @@ fn pane_card(
             s.drop_hover = None;
             s.drop_files(&drop_id, paths);
         });
+    let top = pane_header::clearance_in(cx.area, rect);
+    let reveal = s.settings.pane_header == PaneHeader::OnHover && !searching;
+    if reveal {
+        // A tap in the padding outside the grid also reaches the band.
+        c = c.on_press(move |s: &mut Workspace, tx: &mut Tx| {
+            if let Some(slot) = slot {
+                s.focus_slot(slot, tx);
+            }
+            pane_header::touch_reveal(s, tx, top, 0.);
+        });
+    }
     // Only the slot with the keyboard follows the pointer; another slot's panes wait for a
     // click, which focuses their slot first.
     if cx.focused {
@@ -454,46 +556,72 @@ fn pane_card(
     // Flush tiled outlines come after the slot frame and the split dividers.
     let outlined = focused
         && s.window_focused
-        && if slot.is_some() {
-            floating && pane_header::can_zoom(window) && s.settings.highlights_active_pane()
+        && if floating {
+            s.settings.interface.highlight_active_pane != Some(false)
         } else {
-            outlines(s, window, bleed)
+            slot.is_none() && outlines(s, window, bleed)
         };
     let ring = bleed && (outlined || s.drop_hover.as_ref() == Some(&key));
+    let mut frame = None;
     if !bleed {
-        c = c
-            .radius(CARD_RADIUS)
-            .continuous_corners()
-            .clip_rounded(CARD_RADIUS);
-        c = match state {
-            CardState::Focused if outlined => c.border(1., rgb(palette().focus_border)),
-            CardState::Target => c.border(1.5, rgb(accent())),
-            CardState::Focused | CardState::Plain => c.border(1., border_subtle()),
+        let (weight, mut rim) = match state {
+            CardState::Focused if outlined => (1., rgb(palette().focus_border)),
+            CardState::Target => (1.5, rgb(accent())),
+            _ if floating => (1., rgb(palette().floating_rim)),
+            _ => (1., border_subtle()),
         };
+        c = c.radius(radius).continuous_corners();
         if floating {
-            c = c.box_shadow(shadow(0., 10., 30., drop_shadow(0.45)));
+            if cx.focused
+                && s.layer_drag.as_ref().is_some_and(|drag| {
+                    drag.active
+                        && layers::layer_of(window, block).and_then(|l| l.layer_id.as_ref())
+                            == Some(&drag.target.layer)
+                })
+            {
+                rim = rim.alpha(0.35);
+            }
+            // Rune clips the element's own shadow too. Only clip the contents.
+            frame = Some(
+                c.border(weight, rim)
+                    .box_shadow(shadow(0., 12., 32., drop_shadow(0.45))),
+            );
+            c = col().w_full().h_full().clip_rounded(radius);
+        } else {
+            c = c.clip_rounded(radius).border(weight, rim);
         }
     }
-    let clear = if headed {
-        pane_header::clearance_in(cx.area, rect)
-    } else {
-        0.
+    let clear = if headed { top } else { 0. };
+    let mut controls = None;
+    let (floating, retry) = match placement {
+        Placement::Row | Placement::Floating => {
+            let (row, retry, span) = header(
+                s,
+                cx,
+                window,
+                block,
+                [rect[2], height],
+                (input, faded),
+                m,
+                lead,
+            );
+            controls = span;
+            if headed {
+                if clear > 0. {
+                    c = c.child(el().key("pane-header-clear").w_full().h(clear));
+                }
+                c = c.child(row);
+                (None, retry)
+            } else {
+                (Some(pane_header::floating(row, radius, top)), retry)
+            }
+        }
+        Placement::None => (None, strip_in(s, cx, block, rect[2], m)),
+        Placement::Title if super::title_row::retry_floats(s) => {
+            (None, strip_in(s, cx, block, rect[2], m))
+        }
+        Placement::Title | Placement::Slot => (None, None),
     };
-    if headed {
-        if clear > 0. {
-            c = c.child(el().key("pane-header-clear").w_full().h(clear));
-        }
-        c = c.child(header(
-            s,
-            cx,
-            window,
-            block,
-            rect[2],
-            (focused, faded),
-            m,
-            lead,
-        ));
-    }
     let c = match s.terminals.get(&key) {
         Some(t) => {
             let keyboard =
@@ -541,6 +669,14 @@ fn pane_card(
             // Middle presses go to mouse-reporting programs, or opt-in PRIMARY paste.
             if t.tracking() || s.primary_selection() {
                 grid = grid.pointer_buttons([PointerButton::Middle]);
+            }
+            if reveal && !s.in_copy_mode() {
+                // Rune delivers the existing grid drag through Up first, then
+                // reports a tap on the same target only if it was not a drag.
+                let pad_y = s.settings.padding().1;
+                grid = grid.on_press(move |s: &mut Workspace, tx: &mut Tx| {
+                    pane_header::touch_reveal(s, tx, top, pad_y);
+                });
             }
             let grid = grid
                 // The terminal never animates: not its cells, colours or place, even while the
@@ -830,11 +966,7 @@ fn pane_card(
             let fill = t.body(&colors);
             // Keep each inset distinct: the find bar and its apron share the grid's
             // origin and available size, including a differently coloured body's border.
-            let (edge, radius) = if bleed {
-                (0., 0.)
-            } else {
-                (1., CARD_RADIUS - 1.)
-            };
+            let (edge, radius) = if bleed { (0., 0.) } else { (1., radius - 1.) };
             // Under a header row the fill starts square, at the row; with none it has the
             // card's top corners too and stays inside the top border.
             let (above, crown) = if headed { (0., 0.) } else { (edge, radius) };
@@ -873,14 +1005,14 @@ fn pane_card(
             let content = el().grow(1.).w_full().min_h(0.).child(grid);
             let content = match t.search.as_ref().filter(|_| cx.focused) {
                 Some(edit) => {
-                    let above = if headed { CARD_HEADER + clear } else { 0. } + lead + top;
+                    let above = if headed { height + clear } else { 0. } + lead + top;
                     let pane = find::Pane {
                         size: (
                             (rect[2] - 2. * side).max(0.),
                             (rect[3] - above - foot).max(0.),
                         ),
                         cell: m.cell,
-                        lowered: find::lowered_in(s, cx, window, block, t),
+                        lowered: retry.is_some(),
                     };
                     content
                         .child(find::apron(block, t, pane, fill))
@@ -924,29 +1056,28 @@ fn pane_card(
     } else {
         c
     };
-    // With no header to hold it, the strip floats over the pane's top-right corner.
-    let c = match strip_in(s, cx, block, rect[2], m).filter(|_| {
-        placement == Placement::None
-            || (placement == Placement::Title && super::title_row::retry_floats(s))
-    }) {
-        Some(strip) => c.child(strip.pin(None, Some(8.), Some(12.), None)),
-        None => c,
+    let c = if let Some(strip) = retry {
+        let y = if matches!(placement, Placement::None | Placement::Title) {
+            8.
+        } else {
+            top + height + 4.
+        };
+        c.child(strip.pin(None, Some(y), Some(12.), None))
+    } else {
+        c
     };
-    let top = pane_header::clearance_in(cx.area, rect);
-    let floating = (placement == Placement::Floating).then(|| {
-        pane_header::floating(
-            header(s, cx, window, block, rect[2], (focused, faded), m, lead),
-            !bleed,
-            top,
-        )
-    });
-    if !headed && !searching && s.settings.pane_header == PaneHeader::OnHover {
+    let c = if reveal {
         // A hover band only sees its own target or descendants. The floating
         // header stays inside it so showing it does not report a hover leave.
         c.child(pane_header::reveal_band(key, top).children(floating))
     } else {
         c.children(floating)
-    }
+    };
+    let card = match frame {
+        Some(frame) => frame.child(c),
+        None => c,
+    };
+    (card, controls)
 }
 
 fn empty_in(s: &Workspace, cx: SlotCtx<'_>) -> El {
@@ -1305,9 +1436,15 @@ pub fn area(s: &Workspace, px: f32) -> El {
             && s.window_focused
             && cx.model.connected
             && s.settings.highlights_active_pane()
-            && cx
-                .window
-                .is_some_and(|window| !pane_header::can_zoom(window));
+            && cx.window.is_some_and(|window| {
+                // A lone floating card already draws its own focus rim.
+                !pane_header::can_zoom(window)
+                    && window
+                        .focused_block_id
+                        .as_deref()
+                        .and_then(|block| layers::layer_of(window, block))
+                        .is_some_and(|layer| !layers::floating(layer))
+            });
         let outline = if captured {
             outline.border(1.5, rgb(accent()))
         } else if focused {
@@ -1335,6 +1472,7 @@ pub fn area(s: &Workspace, px: f32) -> El {
                 cx,
                 height,
                 pane_header::clearance_in(s.slots.area, rect),
+                &m,
             ))
             .child(outline)
             .children((!front.is_empty()).then(|| {
@@ -1491,7 +1629,7 @@ fn slot_icon(
         .child(glyph(icon, 14., rgb(palette().muted_on_slot_tab)))
 }
 
-fn slot_header(s: &Workspace, cx: SlotCtx<'_>, height: f32, clear: f32) -> El {
+fn slot_header(s: &Workspace, cx: SlotCtx<'_>, height: f32, clear: f32, m: &Metrics) -> El {
     let id = cx.id.expect("workspace slot");
     let host = &s.settings.hosts[cx.host];
     let session = cx
@@ -1504,10 +1642,25 @@ fn slot_header(s: &Workspace, cx: SlotCtx<'_>, height: f32, clear: f32) -> El {
     let p = palette();
     let surface = p.surface_header[usize::from(cx.focused)];
     let width = cx.area[2];
+    let merged = pane_header::merged_block(s, cx);
+    let word = merged.and_then(|block| pane_word_of(s, cx.model, block));
+    let copying = cx.focused && merged.is_some_and(|block| s.copy_mode_on(&cx.key(block)));
+    let strip = merged.and_then(|block| strip_in(s, cx, block, 260., m));
     let (tabs, tab_minimum) = super::tab_rail::slot_tabs(s, cx, id);
     let reconnecting = !cx.model.connected && width >= 202.;
     let extra = if reconnecting {
         rune::text::measure("Reconnecting", &[], medium(11.5), None).0 + 3.
+    } else if merged.is_some() {
+        // Three pane actions and the divider precede the slot controls.
+        pane_header::action_width(3)
+            + 13.
+            + pane_header::extras(
+                word.as_ref().map(|(word, _)| word.as_ref()),
+                false,
+                strip.is_some(),
+                260.,
+            )
+            + if copying { 48. } else { 0. }
     } else {
         0.
     };
@@ -1535,7 +1688,14 @@ fn slot_header(s: &Workspace, cx: SlotCtx<'_>, height: f32, clear: f32) -> El {
         } else {
             46.
         })
-        .max_w(if narrow { 20. } else { (width * 0.45).max(46.) })
+        .max_w(if narrow {
+            20.
+        } else if merged.is_some() {
+            // Keep a clickable rail even beside a long word and Offline + Retry.
+            (width - 400.).clamp(90., width * 0.45)
+        } else {
+            (width * 0.45).max(46.)
+        })
         .center_y()
         .radius(6.)
         .hover(tint(0.08))
@@ -1581,11 +1741,11 @@ fn slot_header(s: &Workspace, cx: SlotCtx<'_>, height: f32, clear: f32) -> El {
         picker = picker.children((!tight).then(|| glyph(&CHEVRON, 13., rgb(p.muted_on_slot_tab))));
     }
     let more = format!("slot-more:{}", id.0);
-    let actions = if cx.focused
+    let show_actions = cx.focused
         || s.slots.hovered_header == Some(id)
         || s.panel.as_ref().and_then(|panel| panel.anchor_to.as_ref()) == Some(&more)
-        || s.slot_state(id) != Some(SlotState::Bound)
-    {
+        || s.slot_state(id) != Some(SlotState::Bound);
+    let actions = if show_actions {
         row()
             .gap(action_gap)
             .child(slot_icon(
@@ -1642,18 +1802,53 @@ fn slot_header(s: &Workspace, cx: SlotCtx<'_>, height: f32, clear: f32) -> El {
         })
         .child(picker)
         .child(tabs)
-        .children(reconnecting.then(|| {
-            text("Reconnecting")
-                .font(medium(11.5))
-                .color(rgb(p.warning_on_chip))
-        }))
-        .child(actions)
         .child(
             el().pin(Some(0.), None, Some(0.), Some(0.))
                 .h(1.)
                 .fill(border_subtle())
                 .inert(),
         );
+    let header = if let (Some(block), Some(window)) = (merged, cx.window) {
+        let progress = tab_progress(&pane_activity(cx.model, block))
+            .filter(|_| s.settings.notifications.show_in_tabs);
+        header
+            .children(copying.then(|| copy_tag(block)))
+            .children(
+                word.as_ref()
+                    .map(|w| pane_word_el(cx.model, block, w, 11.5)),
+            )
+            .children(strip)
+            .children(progress.map(|p| {
+                progress_bar(format!("pane-progress:{block}"), p, 6.)
+                    .pin(Some(6.), None, Some(152.), Some(0.))
+                    .inert()
+            }))
+            .child(pane_header::actions_in(
+                s,
+                cx,
+                window,
+                block,
+                width,
+                (cx.focused, false),
+            ))
+            .child({
+                let divider = el().w(1.).h(14.).mx(3.).inert().motion(STILL);
+                if show_actions {
+                    divider.fill(border_strong())
+                } else {
+                    divider
+                }
+            })
+    } else {
+        header
+    };
+    let header = header
+        .children(reconnecting.then(|| {
+            text("Reconnecting")
+                .font(medium(11.5))
+                .color(rgb(p.warning_on_chip))
+        }))
+        .child(actions);
     s.rearrange.measure_header(header, id)
 }
 
@@ -1694,7 +1889,7 @@ fn slot_area(s: &Workspace, cx: SlotCtx<'_>, mut area: El, m: &Metrics) -> (El, 
     }
 
     let mut tile_focus = None;
-    let mut emit_card = |placement: &layout::Placement| {
+    let mut emit_card = |placement: &layout::Placement, controls: &mut Vec<[f32; 3]>| {
         let card_bleed = pane_header::placement_full_bleed(s, current, placement);
         let rect = if card_bleed {
             [0., 0., cx.area[2], cx.area[3]]
@@ -1706,7 +1901,7 @@ fn slot_area(s: &Workspace, cx: SlotCtx<'_>, mut area: El, m: &Metrics) -> (El, 
             || s.drop_hover.as_ref() == Some(&cx.key(&placement.block))
         {
             CardState::Target
-        } else if is_focus && s.panel.is_none() {
+        } else if is_focus && s.window_focused && s.panel.is_none() {
             CardState::Focused
         } else {
             CardState::Plain
@@ -1731,7 +1926,7 @@ fn slot_area(s: &Workspace, cx: SlotCtx<'_>, mut area: El, m: &Metrics) -> (El, 
                     .motion(STILL),
             );
         }
-        let card = pane_card(
+        let (card, span) = pane_card(
             s,
             cx,
             current,
@@ -1743,6 +1938,9 @@ fn slot_area(s: &Workspace, cx: SlotCtx<'_>, mut area: El, m: &Metrics) -> (El, 
             card_bleed,
             pane_focus::fades(fading, cx, current, &placement.block),
         );
+        if let Some([start, end]) = span {
+            controls.push([rect[1], rect[0] + start.max(0.), rect[0] + end.max(0.)]);
+        }
         let card = if cx.focused
             && drag::tiled_split(current)
             && let Some(window) = &current.window_id
@@ -1780,7 +1978,7 @@ fn slot_area(s: &Workspace, cx: SlotCtx<'_>, mut area: El, m: &Metrics) -> (El, 
         }
     };
 
-    let emit_divider = |divider: &layout::Divider| {
+    let emit_divider = |divider: &layout::Divider, controls: &[[f32; 3]]| {
         let docked = flush(s, current, divider.layer_index);
         let [ix, iy, iw, ih] = if docked {
             [0., 0., cx.area[2], cx.area[3]]
@@ -1793,6 +1991,10 @@ fn slot_area(s: &Workspace, cx: SlotCtx<'_>, mut area: El, m: &Metrics) -> (El, 
             .drag
             .as_ref()
             .is_some_and(|d| d.divider.key() == divider.key());
+        let flat = docked || s.settings.pane_density == PaneDensity::Compact;
+        let seam = iy + (y + h * divider.ratio) as f32 * ih;
+        let left = ix + x as f32 * iw;
+        let width = w as f32 * iw;
         let handle = if horizontal {
             el().absolute(
                 ix + (x + w * divider.ratio) as f32 * iw - 5.,
@@ -1801,65 +2003,106 @@ fn slot_area(s: &Workspace, cx: SlotCtx<'_>, mut area: El, m: &Metrics) -> (El, 
             .w(10.)
             .h(h as f32 * ih)
         } else {
-            el().absolute(
-                ix + x as f32 * iw,
-                iy + (y + h * divider.ratio) as f32 * ih - 5.,
-            )
-            .h(10.)
-            .w(w as f32 * iw)
+            el().absolute(left, seam - 5.).size(width, 10.)
         };
         let d = divider.clone();
         let handle = divider_handle(
             handle.key(format!("divider:{}", divider.key())),
             horizontal,
             dragging,
-            docked || s.settings.pane_density == PaneDensity::Compact,
+            flat,
         );
         if !cx.focused {
             return handle.inert();
         }
-        handle.on_drag(move |s: &mut Workspace, g, tx| {
-            let Some(session) = s.model().selected.clone() else {
-                return;
-            };
-            if g.phase == Phase::Down {
-                s.cancel_slot_drag();
-                s.clear_focus_history_walk();
-                s.cancel_rearrange();
-                s.layer_drag = None;
-                s.drag = Some(DividerDrag {
-                    host: s.active,
-                    session,
-                    divider: d.clone(),
-                    start: d.ratio,
-                    ratio: d.ratio,
-                });
-            } else if s.drag.is_none() {
-                // Cancelled (Escape, a host or session change): later motion never re-arms it.
-                return;
-            }
-            let [_, _, iw, ih] = if docked { s.area } else { inner(s) };
-            let scale = s.ui_scale() as f64;
-            if let Some(drag) = &mut s.drag {
-                let [_, _, w, h] = drag.divider.rect;
-                let (delta, span) = if drag.divider.horizontal {
-                    (g.dx, iw as f64 * w * scale)
-                } else {
-                    (g.dy, ih as f64 * h * scale)
+        let split = divider.clone();
+        // A flush lower header starts its buttons just 1 pt below the seam.
+        // Keep one painted line, but shift the hit band only over the controls.
+        let mut spans = controls
+            .iter()
+            .copied()
+            .filter(|&[top, start, _]| top == seam && start >= left && start < left + width)
+            .peekable();
+        let (rail, hit) = if !horizontal && flat && spans.peek().is_some() {
+            (
+                Some(handle),
+                el().cursor(Cursor::ResizeRow).preserve_focus_on_press(true),
+            )
+        } else {
+            (None, handle)
+        };
+        let hit = hit
+            .help("Drag to resize · Double-click to equalize")
+            .on_double_press(move |s: &mut Workspace| {
+                if let Some(session) = s.model().selected.clone() {
+                    s.resize_divider(s.active, &session, &split, 0.5);
+                }
+            })
+            .on_drag(move |s: &mut Workspace, g, tx| {
+                let Some(session) = s.model().selected.clone() else {
+                    return;
                 };
-                if let Some(ratio) = dragged_ratio(drag.start, delta as f64, span) {
-                    drag.ratio = ratio;
+                if g.phase == Phase::Down {
+                    s.cancel_slot_drag();
+                    s.clear_focus_history_walk();
+                    s.cancel_rearrange();
+                    s.layer_drag = None;
+                    s.drag = Some(DividerDrag {
+                        host: s.active,
+                        session,
+                        divider: d.clone(),
+                        start: d.ratio,
+                        ratio: d.ratio,
+                    });
+                } else if s.drag.is_none() {
+                    // Cancelled (Escape, a host or session change): later motion never re-arms it.
+                    return;
                 }
-            }
-            tx.instant();
-            if g.phase == Phase::Up {
-                if g.cancelled() {
-                    s.drag = None;
-                } else {
-                    s.finish_drag();
+                let [_, _, iw, ih] = if docked { s.area } else { inner(s) };
+                let scale = s.ui_scale() as f64;
+                if let Some(drag) = &mut s.drag {
+                    let [_, _, w, h] = drag.divider.rect;
+                    let (delta, span) = if drag.divider.horizontal {
+                        (g.dx, iw as f64 * w * scale)
+                    } else {
+                        (g.dy, ih as f64 * h * scale)
+                    };
+                    // Rune's within_drag_slop_of uses window points. A
+                    // release inside this tolerance can still be a double press.
+                    let click = if g.touch() {
+                        g.dx.hypot(g.dy) <= 8.
+                    } else {
+                        g.dx.abs().max(g.dy.abs()) <= 4.
+                    };
+                    if click {
+                        drag.ratio = drag.start;
+                    } else if let Some(ratio) = dragged_ratio(drag.start, delta as f64, span) {
+                        drag.ratio = ratio;
+                    }
                 }
-            }
-        })
+                tx.instant();
+                if g.phase == Phase::Up {
+                    if g.cancelled() {
+                        s.drag = None;
+                    } else {
+                        s.finish_drag();
+                    }
+                }
+            });
+        let Some(mut rail) = rail else { return hit };
+        // Placements touching the seam from below arrive left to right, even in nested splits.
+        let mut at = 0.;
+        for [_, start, end] in spans {
+            rail = rail
+                .child(hit.clone().absolute(at, 0.).size(start - left - at, 10.))
+                .child(
+                    hit.clone()
+                        .absolute(start - left, -4.)
+                        .size(end - start, 10.),
+                );
+            at = end - left;
+        }
+        rail.child(hit.absolute(at, 0.).size((width - at).max(0.), 10.))
     };
 
     let mut add = |area: El, child: El, floating: bool| {
@@ -1870,11 +2113,12 @@ fn slot_area(s: &Workspace, cx: SlotCtx<'_>, mut area: El, m: &Metrics) -> (El, 
             area.child(child)
         }
     };
+    let mut controls = Vec::new();
     if layout::full_window_zoom(current).is_some() {
         for placement in &panes {
             area = add(
                 area,
-                emit_card(placement),
+                emit_card(placement, &mut controls),
                 layers::floating(&current.layers[placement.layer_index]),
             );
         }
@@ -1886,15 +2130,20 @@ fn slot_area(s: &Workspace, cx: SlotCtx<'_>, mut area: El, m: &Metrics) -> (El, 
             if layers::minimized(layer) {
                 continue;
             }
+            controls.clear();
             for placement in panes.iter().filter(|p| p.layer_index == layer_index) {
                 area = add(
                     area,
-                    emit_card(placement),
+                    emit_card(placement, &mut controls),
                     layers::floating(&current.layers[placement.layer_index]),
                 );
             }
             for divider in dividers.iter().filter(|d| d.layer_index == layer_index) {
-                area = add(area, emit_divider(divider), layers::floating(layer));
+                area = add(
+                    area,
+                    emit_divider(divider, &controls),
+                    layers::floating(layer),
+                );
             }
             if cx.focused && !bleed && layers::floating(layer) {
                 for grip in floating_drag::grips(s, layer) {
@@ -1926,39 +2175,42 @@ fn dragged_ratio(start: f64, delta: f64, span: f64) -> Option<f64> {
 
 /// A drag target with a permanent straight separator in Compact density, otherwise a hover line.
 pub fn divider_handle(e: El, vertical_line: bool, dragging: bool, compact: bool) -> El {
-    let (offset, inset, thickness) = if compact { (5., 0., 1.) } else { (4., 8., 2.) };
-    let line = if vertical_line {
-        el().pin(Some(offset), Some(inset), None, Some(inset))
-            .w(thickness)
-    } else {
-        el().pin(Some(inset), Some(offset), Some(inset), None)
-            .h(thickness)
-    };
-    let line = line.key("divider-line");
-    let line = if compact {
-        line.fill(if dragging {
-            rgb(accent())
+    let line = |size: f32| {
+        let offset = (5. - size / 2.).round();
+        let inset = if compact { 0. } else { 8. };
+        let bar = if vertical_line {
+            el().pin(Some(offset), Some(inset), None, Some(inset))
+                .w(size)
         } else {
-            border_subtle()
-        })
-    } else if dragging {
-        line.radius(1.).fill(rgb(accent())).box_shadow(shadow(
-            0.,
-            0.,
-            10.,
-            rgb(accent()).alpha(0.5),
-        ))
-    } else {
-        line.radius(1.).fill(tint(0.18)).group_opacity(0., 1.)
+            el().pin(Some(inset), Some(offset), Some(inset), None)
+                .h(size)
+        };
+        bar.inert().motion(STILL)
     };
-    e.cursor(if vertical_line {
-        Cursor::ResizeColumn
+    let handle = e
+        .cursor(if vertical_line {
+            Cursor::ResizeColumn
+        } else {
+            Cursor::ResizeRow
+        })
+        .hover_group()
+        .preserve_focus_on_press(true);
+    if dragging {
+        handle.child(line(2.).key("divider-line").fill(rgb(accent())))
     } else {
-        Cursor::ResizeRow
-    })
-    .hover_group()
-    .preserve_focus_on_press(true)
-    .child(line)
+        handle
+            .children(compact.then(|| line(1.).key("divider-line").fill(border_subtle())))
+            .child(
+                line(2.)
+                    .key(if compact {
+                        "divider-hover"
+                    } else {
+                        "divider-line"
+                    })
+                    .fill(border_strong())
+                    .group_opacity(0., 1.),
+            )
+    }
 }
 
 #[cfg(test)]

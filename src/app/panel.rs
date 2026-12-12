@@ -153,6 +153,7 @@ impl Intent {
                 match action {
                     SlotAction::NewTab => ("client.tab.new", Value::Null),
                     SlotAction::SplitPane(way) => ("pane.split", json!({"direction":way.arg()})),
+                    SlotAction::ClosePane => ("pane.close", Value::Null),
                     SlotAction::SplitWorkspace(SplitAxis::Horizontal) => {
                         (slots::SPLIT_RIGHT, Value::Null)
                     }
@@ -262,6 +263,7 @@ impl Intent {
                 | Intent::AddHostManually
                 | Intent::EditHost(_)
                 | Intent::RemoveHost(_)
+                | Intent::SlotAction(_, super::slots::SlotAction::ClosePane)
                 | Intent::Pane(
                     _,
                     PaneAction::Rename | PaneAction::Close | PaneAction::Download | PaneAction::Ports | PaneAction::ProgramResume | PaneAction::InsertPath | PaneAction::GoToDirectory
@@ -587,6 +589,8 @@ pub struct Panel {
     /// Opening intent shared by the pane menu, layer submenu and close confirmation.
     pub layer: Option<LayerTarget>,
     pub layer_invalid: bool,
+    /// Keep the pane menu's rows in place across connection changes.
+    pub resume_row: bool,
     /// The tab a tab menu, its rename form or its close confirmations act on.
     pub tab: Option<TabTarget>,
     pub back: Option<Box<Panel>>,
@@ -643,6 +647,7 @@ impl Panel {
             session: None,
             layer: None,
             layer_invalid: false,
+            resume_row: false,
             tab: None,
             back: None,
             anchor: None,
@@ -1344,21 +1349,43 @@ impl Workspace {
             ]);
             for (label, section, action) in rows {
                 let detail = if matches!(action, PaneAction::ProgramResume) {
-                    let Some(detail) = self.program_resume_menu_detail(&target) else {
+                    if !panel.resume_row {
                         continue;
-                    };
-                    detail
+                    }
+                    self.program_resume_menu_detail(&target).unwrap_or_default()
                 } else {
                     ""
                 };
                 let mut entry = Entry::new(label, detail, "", Intent::Pane(target.clone(), action))
                     .in_section(section);
                 entry.danger = matches!(action, PaneAction::Close);
+                // On a short screen keep Close in the footer outside the scroller.
+                entry.footer = entry.danger && self.viewport[1] / self.ui_scale() <= 520.;
                 entry.enabled = self.pane_verb_available(&target, action);
                 entries.push(entry);
             }
-            // The opening capture decides whether this row exists. Disabling it in place
-            // keeps Close pane from sliding into its keyboard position on a host wake.
+            // Keep the captured layer beside Zoom, disabled in place on a host wake.
+            let at = entries.partition_point(|e| e.section <= 1);
+            if matches!(
+                self.settings.pane_header,
+                rex_rune::settings::PaneHeader::OnHover | rex_rune::settings::PaneHeader::Hidden
+            ) {
+                let label = if self.header_reveal.pinned {
+                    "Hide revealed pane headers"
+                } else {
+                    "Reveal pane headers"
+                };
+                entries.insert(
+                    at,
+                    Entry::new(
+                        label,
+                        "",
+                        "",
+                        Intent::ClientAction(super::pane_header::TOGGLE, Value::Null),
+                    )
+                    .in_section(1),
+                );
+            }
             if let Some(layer) = &panel.layer {
                 let blocked = self.layer_root_blocked(panel, layer);
                 let mut entry = Entry::new(
@@ -1370,11 +1397,6 @@ impl Workspace {
                 .in_section(1);
                 entry.enabled = blocked.is_none();
                 entry.followup = true;
-                // Above the menu's destructive rows, which stay last.
-                let at = entries
-                    .iter()
-                    .position(|e| e.danger)
-                    .unwrap_or(entries.len());
                 entries.insert(at, entry);
             }
         }

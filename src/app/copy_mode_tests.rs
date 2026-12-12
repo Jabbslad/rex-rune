@@ -1561,6 +1561,45 @@ fn cursor_rendering_wide_cells_hollow_focus_narrow_bar_hidden_toolbar_and_title_
         );
     }
 
+    assert_eq!(mode_chip_text(&rt).as_deref(), Some("Copy"));
+    assert!(rect_of(&rt, "mode-chip").unwrap()[2] >= 64.);
+    assert!(rect_of(&rt, "pane-copy:block:a").is_some());
+    for (unit, short, long) in [
+        (CopyUnit::Char, "V", "visual"),
+        (CopyUnit::Line, "L", "line"),
+        (CopyUnit::Block, "B", "block"),
+    ] {
+        rt.update(|s, _| {
+            let copy = s.copy_mode.as_mut().unwrap();
+            copy.unit = Some(unit);
+            copy.count = Some(9999);
+            copy.prefix = Some(Prefix::G);
+        });
+        for _ in 0..30 {
+            rt.frame(1. / 60.);
+        }
+        let chip = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("mode-chip"))
+            .unwrap();
+        assert!(chip.help.unwrap().contains(long) && chip.label.unwrap().contains(long));
+        assert_eq!(mode_chip_text(&rt).unwrap(), format!("Copy {short} 9999g"));
+        assert!(
+            !rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some("mode-name"))
+                .unwrap()
+                .text_cut
+        );
+        assert_eq!(rect_of(&rt, "grid:block:a").unwrap(), grid_before);
+    }
+    rt.update(|s, _| {
+        let copy = s.copy_mode.as_mut().unwrap();
+        copy.unit = None;
+        copy.count = None;
+        copy.prefix = None;
+    });
     // Hardware cursor is hidden; copy cursor is drawn.
     assert!(rect_of(&rt, "gblock:a/cursor").is_none());
     let cw = rt.state.metrics().cell.0;

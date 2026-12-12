@@ -161,14 +161,20 @@ fn append_tabs(s: &Workspace, cx: SlotCtx<'_>, mut names: El) -> (El, f32, f32) 
         let shown = s.tab_activity_shown(cx.host, id);
         let quiet = s.tab_muted(cx.host, id);
         let working = shown && model.connected && s.settings.notifications.show_working_in_tabs;
+        // The merged header already carries pane status and progress. Bell,
+        // Done and Working are still specific to the tab.
+        let merged = active && super::pane_header::merged_block(s, cx).is_some();
         let word = tab_word_with_working(
             &activity,
             s.unseen_on(cx.host, id),
             s.bell_on(cx.host, id),
             working,
         )
-        .filter(|_| shown);
-        let progress = tab_progress(&activity).filter(|_| shown);
+        .filter(|_| shown)
+        .filter(|word| {
+            !merged || Some(word) != super::activity::tab_word(&activity, false, false).as_ref()
+        });
+        let progress = tab_progress(&activity).filter(|_| shown && !merged);
         let duplicate = local
             && single
             && model

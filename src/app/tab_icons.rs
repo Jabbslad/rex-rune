@@ -46,8 +46,7 @@ pub fn leading_width(count: usize) -> f32 {
 
 /// Append directly to the existing 8pt-gap row: one keeps the original toolbar tree
 /// and geometry, and zero has no spacer. Preview and both tab surfaces share this, and a
-/// pane header too, which passes its own fading as `fade`: it multiplies the glyph's
-/// resting colour and nothing else.
+/// pane header restores its glyph on hover.
 pub fn append(
     parent: El,
     key: &str,
@@ -67,9 +66,17 @@ pub fn append_restoring(
     icons: &[TabIcon],
     active: bool,
     mode: TabIconColor,
-    fade: f32,
+    faded: bool,
 ) -> El {
-    each(parent, key, icons, active, mode, fade, true)
+    each(
+        parent,
+        key,
+        icons,
+        active,
+        mode,
+        if faded { 0.85 } else { 1. },
+        true,
+    )
 }
 
 fn each(
@@ -89,6 +96,16 @@ fn each(
         } else {
             muted()
         };
+        let tone = if restore && fade < 1. {
+            if in_color(mode, active, index == 0) {
+                let softened = rex_rune::color::over(rest, card(), fade);
+                rgb(rex_rune::color::readable(softened, popover(), ink(), 3.1))
+            } else {
+                rgb(palette().header_muted_faded)
+            }
+        } else {
+            rgb(rest).alpha(fade)
+        };
         let mut cell = el()
             .key(if index == 0 {
                 key.to_owned()
@@ -98,7 +115,7 @@ fn each(
             .child(program_glyph_hovering(
                 icon.icon,
                 15.,
-                rgb(rest).alpha(fade),
+                tone,
                 restore.then(|| rgb(rest)),
             ));
         if let Some(program) = &icon.program {

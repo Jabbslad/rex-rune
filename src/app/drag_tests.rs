@@ -1032,7 +1032,7 @@ fn pane_header_swaps_tiled_panes_but_buttons_and_floating_headers_do_not_arm_it(
     let ring = element(&rt, "pane-drop-target:block:c");
     assert!(ring.inert);
     assert_eq!(ring.fill.a, 0.10);
-    assert_eq!(element(&rt, "pane-header:block:b").opacity, 0.85);
+    assert_eq!(element(&rt, "pane-header:block:b").opacity, 0.55);
     let layout = rt.state.model().window().unwrap().clone();
     up(&mut rt, to);
     assert_eq!(
@@ -1150,6 +1150,45 @@ fn pane_resizes(rx: &flume::Receiver<HostCommand>) -> Vec<Value> {
             _ => None,
         })
         .collect()
+}
+
+#[test]
+fn a_double_click_requests_one_equal_server_split_and_waits_for_the_reply() {
+    for compact in [false, true] {
+        let (mut ws, rx) = workspace_for_drag(false, false);
+        if compact {
+            ws.settings.pane_density = rex_rune::settings::PaneDensity::Compact;
+        }
+        let split = &mut ws.hosts[0].model.views.get_mut("s").unwrap().windows[1].layers[0];
+        split.layout.as_mut().unwrap().split.as_mut().unwrap().ratio = 0.63;
+        let mut rt = runtime(ws);
+        settle(&mut rt);
+        let key = "divider:block:b:block:c";
+        let divider = element(&rt, key);
+        assert_eq!(
+            divider.help.as_deref(),
+            Some("Drag to resize · Double-click to equalize")
+        );
+        assert_eq!(divider.rect[2], 10.);
+        let (x, y) = at(&rt, key, 0.5, 0.5);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        assert!(pane_resizes(&rx).is_empty());
+        rt.pointer_down(x, y);
+        rt.pointer_move(x + 1., y);
+        rt.pointer_up(x + 1., y);
+        settle(&mut rt);
+        assert_eq!(
+            pane_resizes(&rx),
+            [serde_json::json!({
+                "session_id":"s", "direction":"horizontal",
+                "before_block_id":"block:b", "after_block_id":"block:c", "ratio":0.5
+            })]
+        );
+        assert!(rt.state.drag.is_none());
+        assert_eq!(element(&rt, key).rect, divider.rect);
+    }
 }
 
 #[test]

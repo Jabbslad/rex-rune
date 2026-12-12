@@ -241,10 +241,11 @@ toolbar: with the toolbar hidden they are hidden too, and Close app stays in
 Commands. A double click on the toolbar's empty space maximizes or restores the
 window. [Decision, checks and limits](window-buttons.md).
 
-In Interface settings, **Pane density → Compact** removes outer borders, shadows,
-rounded corners, gaps and outer margins, and, unless Pane headers says otherwise,
-pane headers. One straight separator remains at each split boundary. Split
-placement and divider dragging stay available, and reconnect controls float over a
+In Interface settings, **Pane density → Compact** removes borders, shadows,
+rounded corners, gaps and outer margins from tiled panes and hides headers
+unless Pane headers says otherwise. Floating panes keep a rim and shadow.
+Drag a separator to resize a split or double-click it to request equal halves.
+Reconnect controls float over a
 pane that has no header. Pane actions remain on right-click or `Ctrl Shift Space`;
 per-pane activity words and progress bars sit in the header, so they show only
 where there is one, and tab activity remains. **Comfortable** is the default and
@@ -254,9 +255,9 @@ down while the toolbar is hidden or shown on hover, clear of the edge that revea
 it).
 
 **Active pane outline** in Interface offers Auto (the existing density-following
-default), On and Off. Auto outlines Comfortable cards, not Compact panes. On also
-outlines the focused Compact pane in a split; a single edge-to-edge pane has no
-outline. This changes only chrome, never terminal colours or opacity. Saved as
+default), On and Off. Auto outlines Comfortable cards and keeps an outline on
+floating panes in both densities. On also outlines the focused Compact pane
+in a split. A single edge-to-edge tiled pane has no outline. This changes only chrome, never terminal colours or opacity. Saved as
 `interface.highlight_active_pane`: absent/null for Auto, `true` for On, `false`
 for Off. Padding controls in Terminal edit one axis without changing the other;
 their first use pins vertical padding so subsequent horizontal edits are
@@ -269,8 +270,10 @@ evidence](parity-2026-11/M2.7-panes.md).
 Interface → Panes are both off by default. The first fades names and available
 buttons on panes without the keyboard; the second fades them on every pane while
 the native window is unfocused. They combine without extra dimming and apply only
-where a header is already visible. Hover restores the name and available icons;
-disabled icons keep their existing cue. Activity words, progress, exceptions, the
+where a header is already visible. Losing window focus always quiets the
+buttons and removes the focus outline. With fading off, the name and program
+icon keep their usual colours. Hover restores the name and available icons.
+Disabled icons keep their existing cue. Activity words, progress, exceptions, the
 Zoomed chip and terminal content are unchanged. Saved as
 `interface.fade_inactive_pane_headers` and
 `interface.fade_pane_headers_in_inactive_window`; no server request is sent by
@@ -297,30 +300,45 @@ where they were put until the pointer crosses into another pane. Saved as
 written only when on. See [pane fading and focus follows mouse decisions and
 limits](parity-2026-11/M2.7-pane-fade-focus.md).
 
-A pane's header shows its program's icon, then its name, a `Zoomed` chip while it
-fills its tab, its program's activity, and four buttons: Split right, Split down,
-Zoom (or Restore) and Close. The buttons act on that pane, focused or not.
-With **Always** (the default), Close asks first, naming the pane, tab and host.
-With **Never**, Close acts immediately. Zoom is dimmed on the only pane of a
-tab, and the header's Close is dimmed on the last pane of a session (one tab with
-one pane), as in Rex for macOS; the pane menu, Commands and the tab's menu still
-close it. **Pane headers** (`pane_header`) chooses where headers are: **Auto**
-(`"auto"`, the default) shows them on every pane in Comfortable density, a single
-pane included, and nowhere in Compact; **Always** (`"always"`) on every pane in
-either density, including a single pane, which then is a card; **On hover**
-(`"on_hover"`) floats a pane's header over its top edge while the pointer rests
-there, without moving or resizing the terminal; **Hidden** (`"hidden"`) never.
-Reveal pane headers in Commands (`client.pane_headers.toggle`) floats the header
-on every pane that has none until you run it again; it is not saved. The icon is
-that pane's own program, from the same mapping and cached metadata as its tab's,
-drawn before the name at 13 pt in a 15 pt slot with tabs' 8 pt gap; it follows
+A pane header shows its program icon, name and activity. Click **Zoomed** to
+restore the other panes. The focused pane shows Split right, Split down,
+Zoom or Restore, and Close. Hover another header to show its buttons without
+moving the name or terminal. Below 200 pt the header keeps Zoom and Close.
+Split actions remain in the pane menu. Zoom is dimmed when there is only one
+pane, as is Close in a dedicated header on the last pane of a session.
+The pane menu and Commands still offer Close. The usual **Ask before closing**
+preference applies.
+
+**Pane headers** (`pane_header`) has four choices.
+
+- **Auto** (`"auto"`, default) shows headers in Comfortable density and omits
+  them in Compact. A lone tiled pane in a connected workspace slot at least
+  480 pt wide shares the slot header. Its split buttons, activity, progress
+  and Retry remain available. **Close pane** ends the pane, while **Close slot**
+  leaves the server's panes running. Narrower slots keep the separate row.
+- **Always** (`"always"`) gives each pane a header in either density.
+- **On hover** (`"on_hover"`) floats a header over the top edge without
+  moving the grid. A tap near the top reaches the terminal first, then
+  reveals the headers. Tap a visible header's name to hide them. Dragging to
+  select text does not reveal a header.
+- **Hidden** (`"hidden"`) hides headers.
+
+**Reveal pane headers** in Commands (`client.pane_headers.toggle`) temporarily
+shows all the buttons and floats any missing headers. Run it again to undo it.
+On hover and Hidden also offer this in the pane menu. A narrow pane keeps
+Zoom and Close in place by moving Retry below the header while input is paused.
+During copy mode, the header also shows **Copy** when space allows. A narrow toolbar uses **Copy V**, **Copy L**
+and **Copy B** for character, line and block selections.
+
+The program icon uses the same mapping and cached metadata as the tab. It
+appears before the name at 13 pt in a 15 pt slot with an 8 pt gap. It follows
 Show tab icons (`interface.tab_icon_count`, where 0 hides it) and Use colour for
 tab icons, and fades with the name where header fading is on, coming back under
 the pointer. A header too narrow to hold it beside its name and the buttons, the
 activity word, the `Zoomed` chip and the reconnecting strip it draws keeps its name
 and buttons instead, so the glyph never pushes Close out of its pane or Retry over
-the buttons. It is chrome only: the header row stays 30 pt, so no terminal moves
-or resizes. See [checks and captures](parity-2026-11/pane-header-icon.md).
+the buttons. Header rows are 26 pt on workspace tiles and 28 pt on single-server
+and floating panes. Showing or hiding the icon leaves the grid unchanged. See [checks and captures](parity-2026-11/pane-header-icon.md).
 
 In Interface settings, **Tab position → Sidebar** lists each session's tabs under
 it in the sidebar, with their program icon, label and activity word, and takes the

@@ -231,7 +231,7 @@ fn interface(s: &Workspace) -> El {
                     select_row(
                         "pane-header",
                         "Pane headers",
-                        "Auto shows them on every pane in Comfortable density.",
+                        "Auto uses a row in Comfortable or shares a wide slot header.",
                         &["Auto", "Always", "On hover", "Hidden"],
                         PANE_HEADERS
                             .iter()
