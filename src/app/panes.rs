@@ -1889,7 +1889,7 @@ fn slot_area(s: &Workspace, cx: SlotCtx<'_>, mut area: El, m: &Metrics) -> (El, 
     }
 
     let mut tile_focus = None;
-    let mut emit_card = |placement: &layout::Placement, controls: &mut Vec<[f32; 3]>| {
+    let mut emit_card = |placement: &layout::Placement, controls: &mut Vec<(String, [f32; 3])>| {
         let card_bleed = pane_header::placement_full_bleed(s, current, placement);
         let rect = if card_bleed {
             [0., 0., cx.area[2], cx.area[3]]
@@ -1939,7 +1939,10 @@ fn slot_area(s: &Workspace, cx: SlotCtx<'_>, mut area: El, m: &Metrics) -> (El, 
             pane_focus::fades(fading, cx, current, &placement.block),
         );
         if let Some([start, end]) = span {
-            controls.push([rect[1], rect[0] + start.max(0.), rect[0] + end.max(0.)]);
+            controls.push((
+                placement.block.clone(),
+                [rect[1], rect[0] + start.max(0.), rect[0] + end.max(0.)],
+            ));
         }
         let card = if cx.focused
             && drag::tiled_split(current)
@@ -1978,7 +1981,7 @@ fn slot_area(s: &Workspace, cx: SlotCtx<'_>, mut area: El, m: &Metrics) -> (El, 
         }
     };
 
-    let emit_divider = |divider: &layout::Divider, controls: &[[f32; 3]]| {
+    let emit_divider = |divider: &layout::Divider, controls: &[(String, [f32; 3])]| {
         let docked = flush(s, current, divider.layer_index);
         let [ix, iy, iw, ih] = if docked {
             [0., 0., cx.area[2], cx.area[3]]
@@ -2020,8 +2023,7 @@ fn slot_area(s: &Workspace, cx: SlotCtx<'_>, mut area: El, m: &Metrics) -> (El, 
         // Keep one painted line, but shift the hit band only over the controls.
         let mut spans = controls
             .iter()
-            .copied()
-            .filter(|&[top, start, _]| top == seam && start >= left && start < left + width)
+            .filter(|(_, [top, start, _])| *top == seam && *start >= left && *start < left + width)
             .peekable();
         let (rail, hit) = if !horizontal && flat && spans.peek().is_some() {
             (
@@ -2091,18 +2093,29 @@ fn slot_area(s: &Workspace, cx: SlotCtx<'_>, mut area: El, m: &Metrics) -> (El, 
             });
         let Some(mut rail) = rail else { return hit };
         // Placements touching the seam from below arrive left to right, even in nested splits.
+        // Key each band by role and pane: the hover line unmounts on press, shifting siblings.
         let mut at = 0.;
-        for [_, start, end] in spans {
+        for (block, [_, start, end]) in spans {
             rail = rail
-                .child(hit.clone().absolute(at, 0.).size(start - left - at, 10.))
                 .child(
                     hit.clone()
+                        .key(format!("before:{block}"))
+                        .absolute(at, 0.)
+                        .size(start - left - at, 10.),
+                )
+                .child(
+                    hit.clone()
+                        .key(format!("controls:{block}"))
                         .absolute(start - left, -4.)
                         .size(end - start, 10.),
                 );
             at = end - left;
         }
-        rail.child(hit.absolute(at, 0.).size((width - at).max(0.), 10.))
+        rail.child(
+            hit.key("trailing")
+                .absolute(at, 0.)
+                .size((width - at).max(0.), 10.),
+        )
     };
 
     let mut add = |area: El, child: El, floating: bool| {

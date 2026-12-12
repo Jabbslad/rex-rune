@@ -1192,6 +1192,72 @@ fn a_double_click_requests_one_equal_server_split_and_waits_for_the_reply() {
 }
 
 #[test]
+fn split_divider_bands_keep_capture_when_the_hover_line_unmounts() {
+    for band in ["trailing", "leading", "controls"] {
+        let (mut ws, rx) = workspace_for_drag(false, false);
+        ws.settings.pane_density = rex_rune::settings::PaneDensity::Compact;
+        ws.settings.pane_header = rex_rune::settings::PaneHeader::Always;
+        let window = &mut ws.hosts[0].model.views.get_mut("s").unwrap().windows[1];
+        window.focused_block_id = Some("block:c".into());
+        let split = window.layers[0]
+            .layout
+            .as_mut()
+            .unwrap()
+            .split
+            .as_mut()
+            .unwrap();
+        split.direction = rexrs::api::Direction::Vertical;
+        split.ratio = 0.4;
+        let mut rt = runtime_at(ws, (640., 480.));
+        settle(&mut rt);
+        let [left, top, width, height] = element(&rt, "divider:block:b:block:c").rect;
+        let seam = top + height / 2.;
+        let (x, y) = match band {
+            // Just inside the trailing pad, clear of the 6 pt window resize edge.
+            "trailing" => (left + width - 7., seam),
+            "leading" => (left + 20., seam),
+            _ => (visible_center(&rt, "pane-close:block:c").0, seam - 7.),
+        };
+        let resize = |ratio: f64| {
+            json!({
+                "session_id":"s", "direction":"vertical",
+                "before_block_id":"block:b", "after_block_id":"block:c", "ratio":ratio
+            })
+        };
+        motion(&mut rt, (x, y));
+        down(&mut rt, (x, y));
+        let mut ratio = 0.4;
+        for dy in [12., 24., 48.] {
+            motion(&mut rt, (x, y + dy));
+            let drag = rt
+                .state
+                .drag
+                .as_ref()
+                .unwrap_or_else(|| panic!("{band} lost capture"));
+            assert!(drag.ratio > ratio, "{band} stalled at {ratio}");
+            ratio = drag.ratio;
+            assert!(pane_resizes(&rx).is_empty());
+        }
+        up(&mut rt, (x, y + 48.));
+        assert!(rt.state.drag.is_none());
+        assert_eq!(pane_resizes(&rx), [resize(ratio)], "{band}");
+
+        settle(&mut rt);
+        down(&mut rt, (x, y));
+        motion(&mut rt, (x, y + 4.));
+        up(&mut rt, (x, y + 4.));
+        assert!(pane_resizes(&rx).is_empty(), "{band} resized inside slop");
+        settle(&mut rt);
+        for _ in 0..2 {
+            down(&mut rt, (x, y));
+            up(&mut rt, (x, y));
+        }
+        assert_eq!(pane_resizes(&rx), [resize(0.5)], "{band}");
+        assert!(rt.state.drag.is_none());
+    }
+}
+
+#[test]
 fn a_cancelled_divider_drag_never_rearms_on_later_motion_or_release() {
     for reason in [
         None,
