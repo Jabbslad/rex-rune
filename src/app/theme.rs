@@ -81,6 +81,8 @@ pub struct Palette {
     pub muted_on_slot_tab: u32,
     pub warning_on_chip: u32,
     pub danger_on_chip: u32,
+    /// The accent as text ("Done") on tab tracks and slot headers.
+    pub accent_on_chip: u32,
     pub focus_border: u32,
     /// `MUTED` for a word on a resting popover row: nudged toward `INK` where it misses 4.5:1
     /// on `POPOVER`.
@@ -176,6 +178,11 @@ impl Palette {
             }
             rex_rune::color::readable_tone(tone, &surfaces, spec.dark, 4.55)
         };
+        let accent_on_chip = {
+            let mut surfaces = track.to_vec();
+            surfaces.extend(headers);
+            rex_rune::color::readable_tone(spec.accent, &surfaces, spec.dark, 4.55)
+        };
         let muted_on_popover = readable(spec.muted, spec.popover, spec.ink, 4.5);
         let muted_on_selected = readable(spec.muted, selected, spec.ink, 4.5);
         // The filter button's active neutral tint sits on the rail (resting 10%, hover 11%);
@@ -202,6 +209,7 @@ impl Palette {
             muted_on_slot_tab: readable_on_all(spec.muted, &headers, spec.ink, overlay, 4.55),
             warning_on_chip: readable_chip(spec.warning),
             danger_on_chip: readable_chip(spec.danger),
+            accent_on_chip,
             focus_border: readable_on_all(
                 spec.accent,
                 &[spec.ground, spec.card, surface_header[1]],
@@ -514,6 +522,8 @@ pub fn chip_ink(tone: u32) -> u32 {
         p.warning_on_chip
     } else if tone == p.danger {
         p.danger_on_chip
+    } else if tone == p.accent {
+        p.accent_on_chip
     } else {
         tone
     }
@@ -1013,6 +1023,34 @@ mod tests {
                 for bg in [surface, over(overlay, surface, 0.08), p.surface_active_tab] {
                     assert!(contrast(p.muted_on_slot_tab, bg) >= 4.5, "{name}: slot");
                 }
+            }
+            // "Done" is accent text on every tab surface, resting and hovered.
+            for bg in [
+                track,
+                over(overlay, track, 0.09),
+                header[0],
+                header[1],
+                over(overlay, header[0], 0.08),
+                over(overlay, header[1], 0.08),
+                p.surface_active_tab,
+                p.ground,
+                p.popover,
+                docked_track,
+                float_track,
+                over(overlay, docked_track, 0.08),
+                over(overlay, float_track, 0.08),
+            ] {
+                assert!(
+                    contrast(p.accent_on_chip, bg) >= 4.55,
+                    "{name}: Done {:06x} on {bg:06x}",
+                    p.accent_on_chip
+                );
+            }
+            if p.accent >> 8 != p.accent & 0xffff {
+                let [_, a, b] = rex_rune::color::oklab(p.accent);
+                let [_, x, y] = rex_rune::color::oklab(p.accent_on_chip);
+                let drift = (a * y - b * x).atan2(a * x + b * y).to_degrees().abs();
+                assert!(drift <= 15., "{name}: Done hue changed by {drift} degrees");
             }
             for (color, tone) in [(p.warning_on_chip, p.warning), (p.danger_on_chip, p.danger)] {
                 let [_, a, b] = rex_rune::color::oklab(tone);
