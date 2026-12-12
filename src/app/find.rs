@@ -166,9 +166,8 @@ impl Pane {
     }
 }
 
-/// Whether `block`'s exception strip floats in its top-right corner: a terminal that is not
-/// live, in a pane with no header row, or title row, to hold the strip.
-pub fn lowered_in(
+/// Match the strip's placement when choosing a corner for the selected match.
+fn lowered_in(
     s: &Workspace,
     cx: super::slots::SlotCtx<'_>,
     window: &Window,
@@ -177,7 +176,33 @@ pub fn lowered_in(
 ) -> bool {
     !t.status().live
         && match pane_header::placement_in(s, cx, window, block) {
-            Placement::Row => false,
+            Placement::Slot => false,
+            Placement::Row => {
+                use rex_rune::{layers, layout};
+                let Some(pane) = layout::placements(window, None)
+                    .0
+                    .into_iter()
+                    .find(|p| p.block == block)
+                else {
+                    return false;
+                };
+                let bleed = pane_header::placement_full_bleed(s, window, &pane);
+                let width = if bleed {
+                    cx.area[2]
+                } else {
+                    super::panes::placement_rect(s, cx.area, window, &pane)[2]
+                };
+                let flat = bleed
+                    || (cx.id.is_some() && !layers::floating(&window.layers[pane.layer_index]));
+                let word = super::panes::pane_word_of(s, cx.model, block);
+                let extras = pane_header::extras(
+                    word.as_ref().map(|(word, _)| word.as_ref()),
+                    layout::is_zoomed(window, block),
+                    true,
+                    width,
+                );
+                pane_header::retry_below(width, pane_header::lead(s, flat), extras)
+            }
             Placement::Title => super::title_row::retry_floats(s),
             Placement::Floating | Placement::None => true,
         }

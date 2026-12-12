@@ -2642,8 +2642,54 @@ fn focus_perimeters(rt: &Runtime<Workspace>) -> Vec<String> {
         .into_iter()
         .filter(|e| !e.exiting && e.border_color == Some(focus))
         .filter_map(|e| e.key)
-        .filter(|key| key.starts_with("slot-outline:") || key.starts_with("pane-outline:"))
+        .filter(|key| {
+            key.starts_with("slot-outline:")
+                || key.starts_with("pane-outline:")
+                || key.starts_with("pane:")
+        })
         .collect()
+}
+
+#[test]
+fn close_from_slot_actions_checks_the_captured_host_even_with_identical_block_ids() {
+    use rex_rune::settings::interface::CloseConfirm;
+    for stale in [false, true] {
+        let (mut rt, rx) = fixture_at(true, (1280., 800.));
+        rt.update(|s, tx| {
+            s.settings.interface.close_confirm = CloseConfirm::Never;
+            s.split_workspace(SplitAxis::Horizontal, tx);
+            s.open_slot_menu(SlotId(0), "slot-picker:0");
+        });
+        frames(&mut rt);
+        assert_eq!(rt.state.slots.focused, SlotId(1));
+        let close = rt.state.entries().pop().unwrap();
+        assert_eq!(close.label, "Close pane…");
+        assert!(close.enabled && close.danger);
+        rt.update(|s, tx| {
+            if stale {
+                s.hosts[0].model.connection_epoch += 1;
+            }
+            s.perform(close.action, tx);
+        });
+        let closes = rx.map(|r| {
+            r.try_iter()
+                .filter_map(|cmd| match cmd {
+                    HostCommand::Close { payload, .. } => Some(payload),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        });
+        assert!(closes[1].is_empty());
+        if stale {
+            assert!(closes[0].is_empty());
+            assert_eq!(rt.state.slots.focused, SlotId(1));
+        } else {
+            assert_eq!(
+                closes[0],
+                [json!({"session_id":"s0","block_id":"block:shared"})]
+            );
+        }
+    }
 }
 
 #[test]
@@ -2671,12 +2717,14 @@ fn focus_moves_between_slot_and_pane_without_moving_the_grid() {
     click(&mut rt, "slot-more:1");
     let actions = menu(&rt);
     assert!(actions.contains(&("Split pane right".to_owned(), true)));
+    assert!(actions.contains(&("Close pane…".to_owned(), true)));
     assert!(actions.contains(&("New tab".to_owned(), true)));
     assert!(actions.contains(&("Equalize".to_owned(), true)));
     rt.update(|s, _| s.hosts[1].model.connection_epoch += 1);
     frames(&mut rt);
     let actions = menu(&rt);
     assert!(actions.contains(&("Split pane right".to_owned(), false)));
+    assert!(actions.contains(&("Close pane…".to_owned(), false)));
     assert!(actions.contains(&("New tab".to_owned(), false)));
     assert!(actions.contains(&("Close slot".to_owned(), true)));
     assert_eq!(rect(&rt, "grid:block:shared"), grid);
@@ -2739,8 +2787,19 @@ fn six_tiled_grids_share_just_the_slot_gaps_and_user_padding() {
         };
         let top = grids("grid:top");
         assert_eq!(top.len(), 3);
-        assert_eq!(grids("grid:bottom").len(), 3);
-        let y = if compact { 74. } else { 108. };
+        let bottom = grids("grid:bottom");
+        assert_eq!(bottom.len(), 3);
+        for (a, b) in top.iter().zip(&bottom) {
+            assert_eq!(a[2], b[2]);
+            assert_eq!(size.1 - a[3] - b[3], if compact { 98. } else { 160. });
+        }
+        let y = if compact { 74. } else { 104. };
+        if !compact {
+            assert_eq!(grids("pane-header:top").len(), 3);
+            assert!(grids("pane-header:top").iter().all(|r| r[3] == 26.));
+            assert_eq!(grids("pane-close:top").len(), 1);
+            assert!(grids("pane-close:bottom").is_empty());
+        }
         assert!(top.iter().all(|r| r[1] == y), "{size:?}: {top:?}");
         let lost = size.0 - top.iter().map(|r| r[2]).sum::<f32>();
         assert!(
@@ -2753,9 +2812,106 @@ fn six_tiled_grids_share_just_the_slot_gaps_and_user_padding() {
             if compact { 26. } else { 28. }
         );
         assert_eq!(focus_perimeters(&rt), ["pane-outline:top"]);
+        if !compact && size.0 == 2000. {
+            let action_count = |rt: &Runtime<Workspace>| {
+                rt.elements()
+                    .iter()
+                    .filter(|e| {
+                        !e.exiting
+                            && !e.inert
+                            && e.role == "button"
+                            && e.path.contains("pane-actions:")
+                    })
+                    .count()
+            };
+            let geometry = |rt: &Runtime<Workspace>| {
+                rt.elements()
+                    .iter()
+                    .filter(|e| {
+                        !e.exiting
+                            && e.key.as_ref().is_some_and(|k| {
+                                k.starts_with("grid:") || k.starts_with("pane-name:")
+                            })
+                    })
+                    .map(|e| e.rect)
+                    .collect::<Vec<_>>()
+            };
+            let before = geometry(&rt);
+            assert_eq!(before.len(), 12);
+            assert_eq!(action_count(&rt), 4);
+            let [x, y, ..] = rect(&rt, "pane-header:bottom");
+            rt.pointer_move(x + 20., y + 12.);
+            frames(&mut rt);
+            assert_eq!(
+                action_count(&rt),
+                8,
+                "only the hovered host reveals its own buttons"
+            );
+            assert_eq!(geometry(&rt), before);
+            rt.pointer_move(x + 20., y + 80.);
+            frames(&mut rt);
+            assert_eq!(action_count(&rt), 4);
+            rt.update(|s, _| s.toggle_pane_headers());
+            frames(&mut rt);
+            assert_eq!(action_count(&rt), 24);
+            assert_eq!(geometry(&rt), before);
+            rt.update(|s, tx| {
+                s.toggle_pane_headers();
+                s.focus_slot(SlotId(0), tx);
+            });
+            frames(&mut rt);
+            assert_eq!(action_count(&rt), 4);
+            assert_eq!(geometry(&rt), before);
+
+            // Focus the lower pane and hit the first 4 pt of its controls.
+            // The resize band must end before the button, with the painted
+            // line still on the seam.
+            rt.update(|s, _| {
+                s.hosts[0].model.views.get_mut("s").unwrap().windows[0].focused_block_id =
+                    Some("bottom".into());
+            });
+            frames(&mut rt);
+            let [_, dy, _, dh] = rect(&rt, "divider:top:bottom");
+            assert_eq!(dy + dh / 2., rect(&rt, "pane:bottom")[1]);
+            let bands: Vec<_> = rt
+                .elements()
+                .into_iter()
+                .filter(|e| e.path.contains("divider:top:bottom") && e.help.is_some() && !e.exiting)
+                .collect();
+            for action in [
+                "pane-split-right",
+                "pane-split-down",
+                "pane-zoom",
+                "pane-close",
+            ] {
+                let [x, y, w, ..] = rect(&rt, &format!("{action}:bottom"));
+                assert!(bands.iter().any(|band| {
+                    let [dx, dy, dw, dh] = band.rect;
+                    dh == 10. && x >= dx && x + w <= dx + dw && y >= dy + dh
+                }));
+            }
+            let [x, y, w, ..] = rect(&rt, "pane-close:bottom");
+            rt.pointer_move(x + w / 2., y + 2.);
+            frames(&mut rt);
+            rt.pointer_down(x + w / 2., y + 2.);
+            frames(&mut rt);
+            assert!(rt.state.drag.is_none());
+            rt.pointer_up(x + w / 2., y + 2.);
+            frames(&mut rt);
+            assert!(matches!(&rt.state.panel.as_ref().unwrap().kind,
+                PanelKind::Confirm {method, payload, ..}
+                    if method == "block.close" && payload["block_id"] == "bottom"));
+            press(&mut rt, Key::Escape);
+            assert!(
+                requests(&receivers[0])
+                    .iter()
+                    .all(|r| r.0 != "session.resize_pane" && r.0 != "block.close")
+            );
+        }
         rt.update(|s, _| {
             let focused = s.active;
             let window = &mut s.hosts[focused].model.views.get_mut("s").unwrap().windows[0];
+            window.focused_block_id = Some("top".into());
             window.zoomed_block_id = Some("top".into());
             window.tiled_zoomed_block_id = Some("top".into());
             assert_eq!(rex_rune::layout::placements(window, None).0.len(), 1);
@@ -2815,10 +2971,198 @@ fn four_slots_keep_their_controls_beside_a_wide_sidebar_at_minimum_size() {
 }
 
 #[test]
+fn a_revealed_nested_header_keeps_its_top_edge_above_the_divider() {
+    let size = (1440., 800.);
+    let (mut ws, _rx) = two_hosts(true, size);
+    ws.settings.pane_header = rex_rune::settings::PaneHeader::OnHover;
+    let model = &mut ws.hosts[1].model;
+    model.views.get_mut("s1").unwrap().windows[0] = serde_json::from_value(json!({
+        "window_id":"w","focused_block_id":"right",
+        "layers":[{"kind":"tiled","layout":{"split":{"direction":"vertical","ratio":0.5,
+            "before":{"block_id":"top"},"after":{"split":{"direction":"horizontal","ratio":0.5,
+                "before":{"block_id":"left"},"after":{"block_id":"right"}}}}},
+            "blocks":[{"block_id":"top"},{"block_id":"left"},{"block_id":"right"}]}]
+    }))
+    .unwrap();
+    let mut rt = runtime_at(ws, size);
+    rt.update(|s, tx| s.split_workspace(SplitAxis::Horizontal, tx));
+    for _ in 0..12 {
+        frames(&mut rt);
+    }
+    let [x, y, w, ..] = rect(&rt, "pane:right");
+    rt.pointer_move(x + w / 2., y + 10.);
+    for _ in 0..20 {
+        frames(&mut rt);
+    }
+    assert!(!has(&rt, "pane-header:left"));
+    let [x, y, w, ..] = rect(&rt, "pane-close:right");
+    rt.pointer_move(x + w / 2., y + 2.);
+    rt.pointer_down(x + w / 2., y + 2.);
+    rt.pointer_up(x + w / 2., y + 2.);
+    frames(&mut rt);
+    assert!(matches!(&rt.state.panel.as_ref().unwrap().kind,
+        PanelKind::Confirm {method, payload, ..}
+            if method == "block.close" && payload["block_id"] == "right"));
+}
+
+#[test]
+fn merged_picker_keeps_its_contents_clear_of_the_rail_under_pressure() {
+    use rex_rune::connection::activity::{BlockedKind, ProgramState};
+    let size = (978., 700.);
+    let (mut ws, _rx) = two_hosts(true, size);
+    ws.active = 1;
+    let sender = ws.hosts[1].connection.commands.clone();
+    pane_verb_tests::framed_terminal(&mut ws, "block:shared", &sender, b"prompt");
+    let mut blocked = record(ProgramState::Blocked, true);
+    blocked.kind = Some(BlockedKind::Permission);
+    ws.hosts[1]
+        .model
+        .activity
+        .insert("block:shared".into(), [(String::new(), blocked)].into());
+    ws.active = 0;
+    let mut rt = runtime_at(ws, size);
+    rt.update(|s, tx| s.split_workspace(SplitAxis::Horizontal, tx));
+    for _ in 0..12 {
+        frames(&mut rt);
+    }
+    rt.update(|s, tx| {
+        s.enter_copy_mode(tx);
+        let key = s.term_key("block:shared");
+        let term = s.terminals.get_mut(&key).unwrap();
+        term.connection.model.lock().unwrap().connected = false;
+        term.refresh();
+    });
+    for _ in 0..12 {
+        frames(&mut rt);
+    }
+    assert!(has(&rt, "pane-copy:block:shared") && has(&rt, "strip-action:block:shared"));
+    assert_eq!(rect(&rt, "slot-header:1")[2], 480.);
+    let rail = rect(&rt, "slot-track:1");
+    assert!(rail[2] >= 18.);
+    for e in rt
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting && e.path.contains("slot-picker:1"))
+    {
+        assert!(e.rect[0] + e.rect[2] <= rail[0], "{:?} {:?}", e.rect, rail);
+    }
+}
+
+#[test]
+fn merged_auto_preserves_the_slot_rail_and_targets_the_right_host() {
+    use rex_rune::{
+        connection::{Command, activity::TerminalProgress},
+        settings::PaneHeader,
+    };
+    let (mut rt, rx) = fixture_at(true, (1280., 800.));
+    rt.update(|s, tx| s.split_workspace(SplitAxis::Horizontal, tx));
+    for _ in 0..15 {
+        frames(&mut rt);
+    }
+    assert!(!has(&rt, "pane-header:block:shared"));
+    let grids = |rt: &Runtime<Workspace>| {
+        rt.elements()
+            .iter()
+            .filter(|e| e.key.as_deref() == Some("grid:block:shared") && !e.exiting)
+            .map(|e| e.rect)
+            .collect::<Vec<_>>()
+    };
+    let original = grids(&rt);
+    assert_eq!(original.len(), 2);
+    assert!(original.iter().all(|r| r[1] == 78.));
+    let separator = |rt: &Runtime<Workspace>, slot| {
+        let header = format!("slot-header:{slot}");
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.path.contains(&header) && e.rect[2..] == [1., 14.])
+            .expect("reserved separator space")
+    };
+    let hidden = separator(&rt, 0);
+    assert_eq!(hidden.fill.a, 0.);
+    assert!(separator(&rt, 1).fill.a > 0.);
+    let [x, y, ..] = rect(&rt, "slot-header:0");
+    rt.pointer_move(x + 20., y + 12.);
+    frames(&mut rt);
+    let shown = separator(&rt, 0);
+    assert_eq!(hidden.rect, shown.rect);
+    assert!(shown.fill.a > 0.);
+    rt.pointer_move(x + 20., y + 80.);
+    frames(&mut rt);
+    for action in ["pane-split-right", "pane-split-down", "pane-close"] {
+        let r = rect(&rt, &format!("{action}:block:shared"));
+        assert!(r[0] > rect(&rt, "slot-header:1")[0] && r[0] + r[2] < rect(&rt, "slot-more:1")[0]);
+    }
+    rt.update(|s, _| {
+        s.hosts[1]
+            .model
+            .progress
+            .insert("block:shared".into(), TerminalProgress::Paused(Some(47)));
+        let key = s.term_key("block:shared");
+        let mut t = s.terminals[&key].connection.model.lock().unwrap();
+        t.connected = false;
+        t.status = "Connection interrupted".into();
+        drop(t);
+        s.terminals.get_mut(&key).unwrap().refresh();
+    });
+    for _ in 0..10 {
+        frames(&mut rt);
+    }
+    assert_eq!(grids(&rt), original);
+    assert!(has(&rt, "pane-word:block:shared") && has(&rt, "pane-progress:block:shared"));
+    pane_header_tests::assert_progress_over_rule(&rt, "pane-progress:block:shared");
+    let retry = rect(&rt, "strip-action:block:shared");
+    assert!(retry[0] + retry[2] <= rect(&rt, "pane-split-right:block:shared")[0]);
+    assert!(rect(&rt, "slot-tabs:1")[2] >= 24.);
+    for r in &rx {
+        r.drain();
+    }
+    click(&mut rt, "strip-action:block:shared");
+    assert!(rx[1].try_iter().any(|c| matches!(c, HostCommand::Terminal {
+        command: Command::Reconnect, block, .. } if block == "block:shared")));
+    click(&mut rt, "pane-split-down:block:shared");
+    assert!(requests(&rx[1]).iter().any(|r| r.0 == "session.new_split"
+        && r.2["anchor_id"] == "block:shared"
+        && r.2["session_id"] == "s1"));
+    assert!(rx[0].is_empty());
+    click(&mut rt, "pane-close:block:shared");
+    let panel = rt.state.panel.as_ref().expect("Close pane asks");
+    assert_eq!(panel.target.as_ref().unwrap().host, 1);
+    assert!(
+        matches!(&panel.kind, PanelKind::Confirm { method, payload, .. }
+        if method == "block.close" && payload["session_id"] == "s1")
+    );
+    press(&mut rt, Key::Escape);
+    assert_eq!(grids(&rt), original);
+    rt.update(|s, _| s.settings.pane_header = PaneHeader::Always);
+    for _ in 0..15 {
+        frames(&mut rt);
+    }
+    assert!(grids(&rt).iter().all(|r| r[1] == 104.));
+    rt.update(|s, _| s.settings.pane_header = PaneHeader::Auto);
+    rt.set_viewport((640., 480.), 1.);
+    for _ in 0..15 {
+        frames(&mut rt);
+    }
+    assert!(
+        grids(&rt).iter().all(|r| r[1] == 104.),
+        "narrow slots keep their own row"
+    );
+    assert!(has(&rt, "strip-action:block:shared"));
+    click(&mut rt, "slot-close:1");
+    assert!(!has(&rt, "slot-header:1"));
+    assert!(
+        !rx.iter()
+            .flat_map(|r| r.try_iter())
+            .any(|c| matches!(c, HostCommand::Close { .. }))
+    );
+}
+
+#[test]
 fn slot_marks_and_fill_are_local_to_the_host_with_that_window_id() {
     use rex_rune::connection::activity::TerminalProgress;
     let (mut rt, rx) = fixture_at(true, (1440., 800.));
     rt.update(|s, tx| {
+        s.settings.pane_header = rex_rune::settings::PaneHeader::Always;
         s.split_workspace(SplitAxis::Horizontal, tx);
         s.settings.interface.tabs_fill_available_space = true;
         s.settings.interface.tab_numbers = true;
@@ -2984,6 +3328,9 @@ fn lone_tab_reserves_the_full_status_before_optional_glyphs_and_duplicate_names(
         ((2000., 1100.), false),
     ] {
         let (mut ws, _rx) = two_hosts(true, size);
+        // This case exercises the tab's own status, even on a wide slot
+        // where Auto would move it out of the rail into the merged header.
+        ws.settings.pane_header = rex_rune::settings::PaneHeader::Always;
         ws.settings.pane_density = if compact {
             PaneDensity::Compact
         } else {

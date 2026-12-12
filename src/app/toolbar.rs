@@ -60,6 +60,16 @@ pub(super) fn chip_press(e: El) -> El {
         .tab_index(-1)
 }
 
+fn mode_floor(s: &Workspace) -> f32 {
+    if s.bar_room() < 720.
+        && let Some(label) = s.copy_mode_chip_label(true)
+    {
+        (rune::text::measure(&label, &[], medium(11.5), None).0 + 12.).max(64.)
+    } else {
+        MODE_CHIP_FLOOR
+    }
+}
+
 fn narrow_bar(s: &Workspace) -> bool {
     s.bar_room() < NARROW_BAR
 }
@@ -120,7 +130,7 @@ fn over(s: &Workspace, split: bool) -> f32 {
         buttons.then_some(28.),
         buttons.then_some(IDENTITY_MIN),
         track,
-        s.has_mode_chip().then_some(MODE_CHIP_FLOOR),
+        s.has_mode_chip().then_some(mode_floor(s)),
         sequence.then_some(SEQUENCE_CHIP_FLOOR),
         s.has_waiting_prompt().then_some(super::prompts::CHIP_FLOOR),
         s.activity_chip_shown().map(|_| ACTIVITY_CHIP),
@@ -135,7 +145,7 @@ fn over(s: &Workspace, split: bool) -> f32 {
             102.
         }),
         divider.then_some(7.),
-        merged.then_some(super::pane_header::BUTTON * 4.),
+        merged.then_some(super::pane_header::action_width(4)),
         (merged && super::title_row::has_strip(s)).then_some(64.),
     ];
     let drawn = parts.iter().flatten();
@@ -182,7 +192,11 @@ pub(super) fn shortfall(s: &Workspace) -> Budget {
         IDENTITY_MIN,
         IDENTITY_SQUEEZED,
     );
-    let mode = squeeze(s.has_mode_chip(), MODE_CHIP_FLOOR, MODE_CHIP_SQUEEZED);
+    let mode = squeeze(
+        s.has_mode_chip() && !s.in_copy_mode(),
+        mode_floor(s),
+        MODE_CHIP_SQUEEZED,
+    );
     let download = squeeze(
         super::downloads_view::chip_label(s).is_some_and(|chip| chip.compact),
         DOWNLOAD_CHIP_SHORT,
@@ -209,7 +223,7 @@ pub(super) fn shortfall(s: &Workspace) -> Budget {
         // Compact actions remove two pane buttons and the divider. Retry,
         // when present, also moves out of the title row.
         title_shortfall: (left
-            - 2. * super::pane_header::BUTTON
+            - (super::pane_header::action_width(4) - super::pane_header::action_width(2))
             - 7.
             - GAP
             - if s.unified_title && super::title_row::has_strip(s) {
@@ -722,12 +736,17 @@ fn download_chip(s: &Workspace, short_width: f32) -> Option<El> {
 /// truncates, and a narrow bar gives the `mode` word's room to the name. The accessible name
 /// and the tooltip keep the whole name at every width.
 pub fn mode_chip(s: &Workspace) -> Option<El> {
-    mode_chip_at(s, MODE_CHIP_FLOOR)
+    mode_chip_at(s, mode_floor(s))
 }
 
 /// The mode chip with `floor` as the least it shrinks to.
 fn mode_chip_at(s: &Workspace, floor: f32) -> Option<El> {
-    if let Some(copy_label) = s.copy_mode_chip_label() {
+    if let Some(copy_label) = s.copy_mode_chip_label(false) {
+        let label = if s.bar_room() < 720. {
+            s.copy_mode_chip_label(true).unwrap()
+        } else {
+            copy_label.clone()
+        };
         let words = row()
             .key("mode-chip")
             .role("status")
@@ -735,14 +754,14 @@ fn mode_chip_at(s: &Workspace, floor: f32) -> Option<El> {
             .shrink()
             .min_w(floor)
             .max_w(150.)
-            .px(8.)
+            .px(6.)
             .gap(5.)
             .center_y()
             .label(format!("Copy mode: {copy_label}"))
             .help(format!("Copy mode ({copy_label}) · Escape or q to leave"));
         return Some(chip(
             words.child(
-                text(copy_label)
+                text(label)
                     .key("mode-name")
                     .font(medium(11.5))
                     .color(rgb(ink()))

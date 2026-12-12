@@ -162,20 +162,20 @@ pub fn target_outline(s: &Workspace) -> Option<El> {
         .find(|p| p.block == target.block)?;
     let [ax, ay, aw, ah] = s.area;
     let bleed = super::pane_header::placement_full_bleed(s, current, &placement);
-    let ([x, y, w, h], radius) = if bleed {
-        ([0., 0., aw, ah], 0.)
+    let [x, y, w, h] = if bleed {
+        [0., 0., aw, ah]
     } else {
-        let radius = if super::panes::flush(s, current, placement.layer_index)
-            || s.settings.pane_density == rex_rune::settings::PaneDensity::Compact
-        {
-            0.
-        } else {
-            CARD_RADIUS
-        };
-        (
-            super::panes::placement_rect(s, s.area, current, &placement),
-            radius,
-        )
+        super::panes::placement_rect(s, s.area, current, &placement)
+    };
+    let radius = if rex_rune::layers::floating(&current.layers[placement.layer_index]) {
+        super::floating_drag::radius(s)
+    } else if bleed
+        || super::panes::flush(s, current, placement.layer_index)
+        || s.settings.pane_density == rex_rune::settings::PaneDensity::Compact
+    {
+        0.
+    } else {
+        CARD_RADIUS
     };
     Some(
         el().key("target-outline")
@@ -363,7 +363,10 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
     // A machine already added carries a chip, in a column every row of the list keeps.
     let added_column = discover && entries.iter().any(|e| e.current);
     let name_limit = super::discover::name_limit(width, added_column);
-    let row_height = if activity || terminals || inspector {
+    let short_pane = matches!(panel.kind, PanelKind::Pane) && vh <= 520.;
+    let row_height = if short_pane {
+        26.
+    } else if activity || terminals || inspector {
         44.
     } else if commands {
         30.
@@ -464,7 +467,7 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
             PanelKind::Choice(choice) => choice.notes.get(i).copied().flatten(),
             _ => None,
         };
-        let height = if entry.footer {
+        let height = if entry.footer && !short_pane {
             28.
         } else if subtitle.is_some() {
             40.

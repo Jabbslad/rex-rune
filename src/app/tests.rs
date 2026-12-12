@@ -1037,14 +1037,36 @@ fn compact_separators_are_straight_full_length_lines_in_both_directions() {
                 .into_iter()
                 .find(|e| e.key.as_deref() == Some("divider-line"))
                 .unwrap();
+            let (offset, thickness) = if dragging { (4., 2.) } else { (5., 1.) };
             assert_eq!(
                 line.rect,
                 if vertical {
-                    [5., 0., 1., 100.]
+                    [offset, 0., thickness, 100.]
                 } else {
-                    [0., 5., 100., 1.]
+                    [0., offset, 100., thickness]
                 }
             );
+            assert!(
+                rt.presented_pose("divider-line")
+                    .unwrap()
+                    .shadows()
+                    .is_empty()
+            );
+            if !dragging {
+                let hover = |rt: &Runtime<(bool, bool)>| {
+                    rt.elements()
+                        .into_iter()
+                        .find(|e| e.key.as_deref() == Some("divider-hover"))
+                        .unwrap()
+                };
+                assert_eq!(hover(&rt).opacity, 0.);
+                rt.pointer_move(5., 5.);
+                for _ in 0..30 {
+                    rt.frame(1. / 60.);
+                }
+                assert_eq!(hover(&rt).opacity, 1.);
+                assert_eq!(hover(&rt).rect[if vertical { 2 } else { 3 }], 2.);
+            }
         }
     }
 }

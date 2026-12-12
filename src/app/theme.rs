@@ -84,6 +84,9 @@ pub struct Palette {
     /// The accent as text ("Done") on tab tracks and slot headers.
     pub accent_on_chip: u32,
     pub focus_border: u32,
+    pub header_muted_faded: u32,
+    pub header_icon_rest: u32,
+    pub floating_rim: u32,
     /// `MUTED` for a word on a resting popover row: nudged toward `INK` where it misses 4.5:1
     /// on `POPOVER`.
     pub muted_on_popover: u32,
@@ -169,10 +172,26 @@ impl Palette {
             over(overlay, surface_header[1], 0.08),
             surface_active_tab,
         ];
+        // A floating header lets a little of the terminal through. Check the
+        // brightest possible backdrop on dark chrome and the darkest on light.
+        let pane_surfaces = [
+            spec.card,
+            spec.popover,
+            spec.ground,
+            surface_header[0],
+            surface_header[1],
+            over(
+                spec.popover,
+                if spec.dark { 0xffffff } else { 0 },
+                if spec.dark { 0.96 } else { 0.98 },
+            ),
+        ];
+        let on_header =
+            |color, floor| readable_on_all(color, &pane_surfaces, spec.ink, overlay, floor);
         let readable_chip = |tone| {
             let mut surfaces = track.to_vec();
             surfaces.extend(headers);
-            for bg in [spec.card, spec.popover] {
+            for bg in pane_surfaces {
                 let rest = over(tone, bg, 0.12);
                 surfaces.extend([rest, over(tone, bg, 0.18), over(tone, rest, 0.08)]);
             }
@@ -210,11 +229,12 @@ impl Palette {
             warning_on_chip: readable_chip(spec.warning),
             danger_on_chip: readable_chip(spec.danger),
             accent_on_chip,
-            focus_border: readable_on_all(
-                spec.accent,
-                &[spec.ground, spec.card, surface_header[1]],
-                spec.ink,
-                overlay,
+            focus_border: on_header(spec.accent, 3.05),
+            header_muted_faded: on_header(over(spec.muted, spec.card, 0.85), 4.55),
+            header_icon_rest: on_header(over(spec.muted, spec.card, 0.70), 3.1),
+            floating_rim: on_header(
+                spec.border_strong
+                    .unwrap_or_else(|| over(overlay, spec.card, 0.16)),
                 3.05,
             ),
             muted_on_popover,
@@ -378,10 +398,12 @@ pub fn keycap_ink() -> u32 {
 }
 
 pub const TOOLBAR: f32 = 40.;
-pub const GUTTER: f32 = 8.;
+pub const GUTTER: f32 = 6.;
+pub const PANE_MARGIN: f32 = 6.;
 pub const MARGIN: f32 = 10.;
 pub const CARD_RADIUS: f32 = 12.;
-pub const CARD_HEADER: f32 = 30.;
+pub const CARD_HEADER: f32 = 28.;
+pub const TILE_HEADER: f32 = 26.;
 
 /// Springs for chrome: quick and calm.
 pub const SNAPPY: Spring = Spring {
@@ -633,6 +655,13 @@ icon!(
     r#"path d="m5.75 5.75 8.5 8.5""#,
     r#"path d="m14.25 5.75-8.5 8.5""#
 );
+// Inside a slot the pane's Close needs a different silhouette from Close slot.
+icon!(
+    CLOSE_PANE,
+    "rex-close-pane",
+    r#"rect x="3" y="4" width="14" height="12" rx="2""#,
+    r#"path d="m7.75 7.75 4.5 4.5m0-4.5-4.5 4.5""#
+);
 // The window's own buttons, beside Close where the desktop's layout names them.
 icon!(
     WINDOW_MINIMIZE,
@@ -750,10 +779,10 @@ icon!(
 icon!(
     RESTORE,
     "rex-restore",
-    r#"path d="M11.5 4.5v4h4""#,
-    r#"path d="m11.5 8.5 4-4""#,
-    r#"path d="M8.5 15.5v-4h-4""#,
-    r#"path d="m8.5 11.5-4 4""#
+    r#"path d="M12.25 3.75v4h4""#,
+    r#"path d="m12.25 7.75 4-4""#,
+    r#"path d="M7.75 16.25v-4h-4""#,
+    r#"path d="m7.75 12.25-4 4""#
 );
 icon!(
     WORKSPACE_GRID,
@@ -881,6 +910,61 @@ mod tests {
     }
 
     #[test]
+    fn raw_fade_opacity_would_fail_the_header_contrast_floors() {
+        let latte = ChromeTheme::all()
+            .find(|c| c.id() == "catppuccin_latte")
+            .unwrap();
+        let p = palette_of(&latte);
+        assert!(contrast(over(p.muted, p.card, 0.85), p.card) < 4.5);
+        assert!(contrast(over(p.muted, p.card, 0.7 * 0.85), p.card) < 3.);
+        assert!(contrast(over(p.accent, p.ground, 0.5), p.ground) < 3.);
+    }
+
+    fn assert_header_contrast(p: &Palette, name: &str) {
+        for bg in [
+            p.card,
+            p.popover,
+            p.ground,
+            p.surface_header[0],
+            p.surface_header[1],
+            over(
+                p.popover,
+                if p.dark { 0xffffff } else { 0 },
+                if p.dark { 0.96 } else { 0.98 },
+            ),
+        ] {
+            assert!(
+                contrast(p.header_muted_faded, bg) >= 4.5,
+                "{name}: faded name"
+            );
+            assert!(contrast(p.header_icon_rest, bg) >= 3., "{name}: actions");
+            assert!(contrast(p.floating_rim, bg) >= 3., "{name}: floating rim");
+            assert!(contrast(p.focus_border, bg) >= 3., "{name}: floating focus");
+            for alpha in [0.12, 0.18] {
+                assert!(
+                    contrast(p.warning_on_chip, over(p.warning, bg, alpha)) >= 4.5,
+                    "{name}: retry at {alpha}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn headers_preserve_contrast_with_ghostty_colours() {
+        use rex_rune::{chrome_theme::derive::derive_from_terminal, terminal_theme::TerminalTheme};
+        for (background, foreground) in [(0x101418, 0x777777), (0xfdf6e3, 0x989898)] {
+            let seed = TerminalTheme {
+                background: Some(background),
+                foreground: Some(foreground),
+                palette: vec![(3, background), (4, background)],
+                ..Default::default()
+            };
+            let p = Palette::new(derive_from_terminal(&seed, &Default::default()));
+            assert_header_contrast(&p, "Ghostty");
+        }
+    }
+
+    #[test]
     fn every_palette_is_legible_and_pairs_with_its_terminal_theme() {
         assert!((contrast(0xffffff, 0x000000) - 21.).abs() < 1e-5);
         assert_eq!(BUILTINS.len(), 50);
@@ -900,6 +984,7 @@ mod tests {
             );
             assert!(contrast(p.on_accent, p.accent) >= 4.5, "{name}: button ink");
             let overlay = if p.dark { 0xffffff } else { p.ink };
+            assert_header_contrast(&p, name);
             assert!(contrast(p.muted, p.card) >= 4.5, "{name}: muted on card");
             assert!(contrast(p.ink, p.popover) >= 4.5, "{name}: ink on popover");
             let keys = keycap_ink();

@@ -108,9 +108,8 @@ pub fn shown_height(s: &Workspace) -> f32 {
     }
 }
 
-/// The space pane cards and the sidebar keep from the window's top edge: none under the
-/// toolbar's row or the title strip, which is their margin, and the outer margin where they
-/// start at the edge.
+/// The sidebar's top margin. Slots also use this to distinguish a toolbar row
+/// from a bare window edge. Single-server split cards keep their own margin.
 pub fn top_margin(s: &Workspace) -> f32 {
     if placement(s) == Placement::Row || shows_title_strip(s) {
         0.

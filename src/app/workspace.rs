@@ -2666,7 +2666,9 @@ impl Workspace {
             None => format!("{} · {}", target.tab, target.name),
         };
         self.open_panel(PanelKind::Pane, &title, &[]);
+        let resume_row = self.program_resume_menu_detail(&target).is_some();
         let panel = self.panel.as_mut().unwrap();
+        panel.resume_row = resume_row;
         panel.target = Some(target);
         panel.layer = layer;
         panel.anchor = anchor;
@@ -3789,21 +3791,33 @@ impl Workspace {
     }
 
     pub fn finish_drag(&mut self) {
-        if let Some(drag) = self.drag.take() {
-            self.send(
-                drag.host,
-                HostCommand::Request {
-                    method: "session.resize_pane".into(),
-                    payload: json!({
-                        "session_id": drag.session,
-                        "direction": if drag.divider.horizontal { "horizontal" } else { "vertical" },
-                        "before_block_id": drag.divider.before,
-                        "after_block_id": drag.divider.after,
-                        "ratio": drag.ratio,
-                    }),
-                },
-            );
+        if let Some(drag) = self.drag.take()
+            && drag.ratio != drag.start
+        {
+            self.resize_divider(drag.host, &drag.session, &drag.divider, drag.ratio);
         }
+    }
+
+    pub(super) fn resize_divider(
+        &mut self,
+        host: usize,
+        session: &str,
+        divider: &Divider,
+        ratio: f64,
+    ) {
+        self.send(
+            host,
+            HostCommand::Request {
+                method: "session.resize_pane".into(),
+                payload: json!({
+                    "session_id": session,
+                    "direction": if divider.horizontal { "horizontal" } else { "vertical" },
+                    "before_block_id": divider.before,
+                    "after_block_id": divider.after,
+                    "ratio": ratio,
+                }),
+            },
+        );
     }
 
     /// A field's model. Rune may write back to a field that its own key just removed (Escape
