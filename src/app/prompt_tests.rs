@@ -1748,6 +1748,150 @@ fn reply_rejected_while_typing_stays_waiting_chip_with_draft_and_error() {
 }
 
 #[test]
+fn prompt_lists_start_on_whole_rows_and_the_close_target_is_full_size() {
+    use super::pane_verb_tests::rect;
+    for size in [(640., 480.), (1024., 700.)] {
+        for subtitle in [None, Some("Second line")] {
+            let (mut ws, _rxs) = connected_ws(1);
+            let items = (0..20)
+                .map(|i| pick_item(&i.to_string(), "Node", subtitle, None, None, false))
+                .collect();
+            push_prompt_event(
+                &mut ws,
+                0,
+                PromptEventKind::Requested(pick_prompt(
+                    "full-rows",
+                    "Choose nodes",
+                    true,
+                    false,
+                    items,
+                )),
+            );
+            let mut rt = runtime_at(ws, size);
+            for _ in 0..30 {
+                rt.frame(1. / 60.);
+            }
+            let list = rect(&rt, "prompt-list");
+            let row = rect(&rt, "prompt-row:0");
+            let count = list[3] / row[3];
+            assert!(
+                count >= 3. && (count - count.round()).abs() < 0.01,
+                "{size:?} {list:?} {row:?}"
+            );
+            let close = rect(&rt, "prompt-close");
+            assert!(close[2] >= 28. && close[3] >= 28.);
+        }
+    }
+}
+
+#[test]
+fn shrinking_the_pick_list_one_point_keeps_the_selected_answer_visible() {
+    check_pick_resize(true);
+}
+
+#[test]
+fn single_pick_resize_submits_the_visible_answer_once() {
+    check_pick_resize(false);
+}
+
+fn check_pick_resize(multiple: bool) {
+    use super::pane_verb_tests::rect;
+    let (mut ws, rxs) = connected_ws(1);
+    let items = (0..20)
+        .map(|i| pick_item(&i.to_string(), "Node", None, None, None, false))
+        .collect();
+    push_prompt_event(
+        &mut ws,
+        0,
+        PromptEventKind::Requested(pick_prompt(
+            "resize",
+            "Choose nodes",
+            multiple,
+            false,
+            items,
+        )),
+    );
+    let mut rt = polled_runtime_at(ws, (640., 485.));
+    for _ in 0..4 {
+        press(&mut rt, Key::Down);
+    }
+    for h in [485., 484.] {
+        rt.set_viewport((640., h), 1.);
+        for _ in 0..60 {
+            rt.frame(1. / 60.);
+        }
+        let list = rect(&rt, "prompt-list");
+        let row = rect(&rt, "prompt-row:4");
+        assert_eq!(rt.state.prompts.open_prompt().unwrap().selected, 4);
+        assert_eq!(list[3], if h == 485. { 140. } else { 112. });
+        assert!(
+            row[1] >= list[1] && row[1] + row[3] <= list[1] + list[3] + 0.1,
+            "{row:?} in {list:?}"
+        );
+    }
+    if !multiple {
+        make_submit_ready(&mut rt.state);
+        press(&mut rt, Key::Enter);
+        let replies = prompt_replies(&rxs[0]);
+        assert!(matches!(
+            replies.as_slice(),
+            [(_, call, PromptAnswer::Ids(ids))] if call == "resize" && ids == &["4"]
+        ));
+    }
+}
+
+#[test]
+fn hidden_toolbar_status_clears_a_top_right_notice_at_minimum() {
+    use super::key_mode_tests::{ctrl, with_modes};
+    use super::pane_verb_tests::rect;
+    let (mut ws, _rxs) = connected_ws(1);
+    ws.settings.hosts[0].label = "long workstation name".repeat(3);
+    ws.settings.interface.toolbar = ToolbarBehavior::Hidden;
+    ws.settings.pane_header = rex_rune::settings::PaneHeader::Hidden;
+    ws.settings.notice_position = rex_rune::settings::NoticePosition::TopRight;
+    ws.set_vertical_tabs(true);
+    ws.last_keypress = Some(Instant::now());
+    push_prompt_event(
+        &mut ws,
+        0,
+        PromptEventKind::Requested(input_prompt("waiting", "Question")),
+    );
+    with_modes(&mut ws, false);
+    let mut rt = runtime_at(ws, (640., 480.));
+    ctrl(&mut rt, Code::KeyL, 'l');
+    rt.update(|s, _| s.inform("A long notice that takes the full width available in the corner"));
+    for _ in 0..40 {
+        rt.frame(1. / 60.);
+    }
+    let mode = rect(&rt, "mode-chip");
+    let prompt = rect(&rt, "prompt-chip");
+    let stack = rect(&rt, "toasts");
+    assert!(mode[0] + mode[2] <= prompt[0] && mode[2] >= 56. && prompt[2] >= 48.);
+    assert!(
+        prompt[0] + prompt[2] + 5.5 <= stack[0] || prompt[1] + prompt[3] + 5.5 <= stack[1],
+        "{mode:?} {prompt:?} {stack:?}"
+    );
+}
+
+#[test]
+fn waiting_question_can_use_spare_space_without_losing_window_drag() {
+    use super::pane_verb_tests::rect;
+    let (mut ws, _rxs) = connected_ws(1);
+    ws.settings.hosts[0].label = "workstation with a long name".into();
+    ws.last_keypress = Some(Instant::now());
+    push_prompt_event(
+        &mut ws,
+        0,
+        PromptEventKind::Requested(input_prompt("waiting", "Question")),
+    );
+    let rt = runtime_at(ws, (640., 480.));
+    assert!(!has(&rt, "tab-track"));
+    let chip = rect(&rt, "prompt-chip");
+    assert!(chip[2] > 116. && chip[2] <= 220.5, "{chip:?}");
+    assert!(rect(&rt, "title-drag")[2] >= 47.5);
+}
+
+#[test]
 fn pick_modal_with_wrapped_error_fits_within_85_percent_cap_at_640x480() {
     let (mut ws, _rxs) = connected_ws(1);
     ws.settings.hosts[0].label = "workstation".into();
@@ -2243,7 +2387,10 @@ fn crowded_toolbar_keeps_all_controls_and_a_drag_area_in_640() {
                         end = x + w;
                     }
                     if retry && kind == "tabs" && !hidden && !sequence {
-                        rt.update(|s, _| s.open_search());
+                        rt.update(|s, _| {
+                            s.open_search();
+                            s.inform("Copied");
+                        });
                         for _ in 0..32 {
                             rt.frame(1. / 60.);
                         }
@@ -2252,6 +2399,11 @@ fn crowded_toolbar_keeps_all_controls_and_a_drag_area_in_640() {
                         assert!(
                             strip[1] >= 38. && bar[1] >= strip[1] + strip[3],
                             "{note} Retry {strip:?}, Find {bar:?}"
+                        );
+                        let stack = rect(&rt, "toasts");
+                        assert!(
+                            stack[1] >= bar[1] + bar[3] + 5.5,
+                            "{note} Find {bar:?}, notices {stack:?}"
                         );
                         rt.update(|s, tx| s.close_search(&s.term_key("block:a"), tx));
                     }

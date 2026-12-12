@@ -7,7 +7,7 @@ use super::{
     workspace::Workspace,
 };
 use rex_rune::settings::interface::{InterfaceConfig, TabIconColor};
-use rune::{El, col, el, row, text};
+use rune::{El, el, row, text};
 
 pub struct TabIcon {
     pub icon: &'static ProgramIcon,
@@ -177,13 +177,7 @@ pub fn preview(s: &Workspace) -> El {
         script: None,
     });
     let icons = icons_of(&programs, s.settings.interface.tab_icon_count);
-    let mut samples = col()
-        .key("tab-icons-preview")
-        .role("img")
-        .label("Active and inactive sample tabs with the chosen icon count and colour")
-        .padding(12.)
-        .gap(4.)
-        .inert();
+    let mut samples = row().w_full().gap(8.);
     for (active, key, label) in [
         (true, "tab-icons-preview-icon", "Active sample"),
         (false, "tab-icons-preview-inactive", "Inactive sample"),
@@ -191,7 +185,10 @@ pub fn preview(s: &Workspace) -> El {
         let pill = append(
             row()
                 .h(28.)
-                .px(14.)
+                .px(8.)
+                .w(0.)
+                .grow(1.)
+                .min_w(0.)
                 .gap(8.)
                 .center_y()
                 .radius(8.)
@@ -203,12 +200,27 @@ pub fn preview(s: &Workspace) -> El {
             s.settings.interface.tab_icon_color,
             1.,
         )
-        .child(text(label).font(medium(12.5)).color(rgb(if active {
-            ink()
-        } else {
-            muted()
-        })));
+        .child(
+            text(label)
+                .font(medium(12.5))
+                .color(rgb(if active {
+                    ink()
+                } else {
+                    palette().muted_on_track
+                }))
+                .shrink()
+                .min_w(0.)
+                .truncate()
+                .help_when_truncated(label),
+        );
         samples = samples.child(pill);
     }
-    samples
+    super::settings_kit::preview_well(
+        "tab-icons-preview",
+        "Active and inactive sample tabs with the chosen icon count and colour",
+        ground(),
+        28.,
+        samples,
+    )
+    .inert()
 }

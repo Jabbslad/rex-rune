@@ -668,6 +668,11 @@ fn session_and_tab_menus_open_in_splits_and_add_to_workspaces() {
         rt.state.panel.as_ref().map(|p| &p.kind),
         Some(PanelKind::AddToWorkspace(_))
     ));
+    let width = super::pane_verb_tests::rect(&rt, "menu-surface")[2];
+    assert!((200. ..=260.).contains(&width));
+    assert!(rt.elements().iter().any(|e| !e.exiting
+        && !e.text_cut
+        && e.text.as_deref() == Some("New workspace with this session")));
     assert_eq!(
         menu(&rt),
         [

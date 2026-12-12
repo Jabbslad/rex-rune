@@ -6,7 +6,9 @@ use super::{
     keycaps::keycap,
     panel::{Intent, PaneAction, PanelKind},
     theme::*,
-    widgets::{Row, SEPARATOR, actions_room, glyph, list_row, row_action, separator},
+    widgets::{
+        CHEVRON_COLUMN, Row, SEPARATOR, actions_room, glyph, list_row, row_action, separator,
+    },
     workspace::Workspace,
 };
 use rex_rune::slots::SplitAxis;
@@ -15,7 +17,7 @@ use rune_kit::TextInput;
 
 const HEADER: f32 = 26.;
 /// Commands shows about this many rows and scrolls to the rest, whatever the window's height.
-const COMMAND_ROWS: f32 = 20.;
+const COMMAND_ROWS: f32 = 13.;
 
 #[derive(Clone)]
 enum Hidden {
@@ -114,12 +116,34 @@ fn row_text_width(label: &str) -> f32 {
         .max(rune::text::measure(label, &[], ui(13.), None).0)
 }
 
-/// What a row takes besides its label, measured: the surface's shadow insets, the scroller's
-/// scrollbar column, the row's own padding, the check's column and the chevron's with their
-/// gaps. A list sized `label + this` draws every option whole.
-const LIST_ROW_CHROME: f32 = 87.;
+// Surface insets, scrollbar and row padding.
+const LIST_ROW_CHROME: f32 = 10. + 4. + 18.;
 /// A little room past the measured text, so rounding never cuts the last character.
 const LIST_LABEL_ROOM: f32 = 2.;
+
+fn hairline() -> El {
+    el().h(1.).mx(9.).fill(border_subtle())
+}
+
+/// Rune's rounded clip also masks the element's shadow. Keep the shadow and
+/// focus on the outer frame, the padding and clip on its contents.
+pub(super) fn popup_frame(frame: El, content: El) -> El {
+    glass(frame.preserve_focus_on_press(true), 12., true)
+        .transition(pop_in())
+        .child(
+            content
+                .w_full()
+                .padding(5.)
+                .gap(1.)
+                .radius(12.)
+                .continuous_corners()
+                .clip_rounded(12.),
+        )
+}
+
+fn submenu(action: &Intent) -> bool {
+    matches!(action, Intent::LayerMenu(_) | Intent::AddToWorkspaceMenu(_))
+}
 
 /// A press outside a list closes it; one opened from a Settings control goes back to Settings.
 fn dismiss(s: &mut Workspace, tx: &mut Tx) {
@@ -249,6 +273,26 @@ fn activity_view(s: &Workspace) -> El {
         ))
 }
 
+fn terminal_swatch(s: &Workspace, choice: &rex_rune::settings::TerminalThemeChoice) -> El {
+    use rex_rune::settings::TerminalThemeChoice::*;
+    match choice {
+        FollowChrome => swatch(&s.chrome.active_theme(&s.settings).palette),
+        Named(id) => {
+            if let Some(builtin) = rex_rune::terminal_theme::builtin(id) {
+                swatch(&builtin.palette)
+            } else if let Some(&[bg, accent]) = s.theme_swatches.get(id) {
+                swatch_pair(bg, accent)
+            } else {
+                el().size(24., 14.)
+            }
+        }
+        // The server's colours are unknown. Keep the labels aligned.
+        RexDefault => el().size(24., 14.),
+        // A remote server's actual colours are unknown. Reserve the same column.
+        FollowServer => el().size(24., 14.),
+    }
+}
+
 pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
     let palette = palette();
     let k = palette.kit();
@@ -268,7 +312,12 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
             | PanelKind::WorkspaceRow(_)
             | PanelKind::AddToWorkspace(_)
     );
+    let entries = s.entries();
+    let nested = pane && entries.iter().any(|entry| submenu(&entry.action));
     let commands = matches!(panel.kind, PanelKind::Picker(false));
+    let moving = matches!(panel.kind, PanelKind::MovePane);
+    let host_picker = matches!(panel.kind, PanelKind::SwitchHost | PanelKind::Hosts(_));
+    let search_focused = panel.inputs.first().is_some_and(|input| input.focused);
     let host_filter = matches!(panel.kind, PanelKind::HostFilter);
     let activity = matches!(panel.kind, PanelKind::Activity);
     let terminals = matches!(panel.kind, PanelKind::Terminals);
@@ -281,9 +330,10 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
         .map(|target| s.program_resume_coverage(target));
     let inspector = ports.is_some() || resume.is_some();
     // The values of one setting: a short list with the current one checked.
-    let values = matches!(panel.kind, PanelKind::Choice(_) | PanelKind::Chromes(_));
+    let themes = matches!(panel.kind, PanelKind::Chromes(_) | PanelKind::Themes);
+    let values = themes || matches!(panel.kind, PanelKind::Choice(_));
     // Lists that mark the current value keep the check's column on every row, so names align.
-    let checks = values || matches!(panel.kind, PanelKind::Themes | PanelKind::SshAgents);
+    let checks = values || matches!(panel.kind, PanelKind::SshAgents);
     let [vw, vh] = viewport;
     // The control a Settings popup button opened this list from, `[x, y, w, h]` where layout
     // put it: the list goes right under it, or right above when there is more room there.
@@ -299,8 +349,8 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
     });
     // Add host: machines in columns, each name whole.
     let discover = matches!(panel.kind, PanelKind::Discover);
-    let width = (if matches!(panel.kind, PanelKind::Chromes(_)) {
-        272.
+    let width = (if themes {
+        288.
     } else if let PanelKind::Choice(choice) = &panel.kind {
         // Keep ordinary short lists at 220 pt; only widen for a long option.
         let widest = choice
@@ -316,7 +366,8 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
             )
             .fold(0., f32::max);
         let max_width = if choice.notes.is_empty() { 340. } else { 380. };
-        (widest.ceil() + LIST_ROW_CHROME + LIST_LABEL_ROOM).clamp(220., max_width)
+        // All choices have a check column and its gap.
+        (widest.ceil() + LIST_ROW_CHROME + 22. + LIST_LABEL_ROOM).clamp(220., max_width)
     } else if matches!(panel.kind, PanelKind::SlotTarget(_)) {
         360.
     } else if host_filter {
@@ -326,7 +377,27 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
         } else {
             260.
         }
-    } else if pane || matches!(panel.kind, PanelKind::ShortcutMenu) {
+    } else if commands {
+        420.
+    } else if pane {
+        // Hints align down the menu, before the submenu column when present.
+        let arrows = if nested { CHEVRON_COLUMN + 8. } else { 0. };
+        let title = rune::text::measure(&panel.title, &[], medium(11.5), None).0 + 30.;
+        entries
+            .iter()
+            .map(|entry| {
+                let hint = if entry.keys.is_empty() {
+                    rune::text::measure(&entry.detail, &[], ui(11.), None).0
+                } else {
+                    super::keycaps::width(&entry.keys)
+                };
+                let hint = if hint > 0. { hint + 8. } else { 0. };
+                row_text_width(&entry.label) + hint + arrows + LIST_ROW_CHROME + LIST_LABEL_ROOM
+            })
+            .fold(title, f32::max)
+            .ceil()
+            .clamp(200., 260.)
+    } else if matches!(panel.kind, PanelKind::ShortcutMenu) {
         280.
     } else if sessions && s.multi_server_enabled() {
         // Room for the two Open in split buttons beside Rename and Close.
@@ -341,6 +412,9 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
     .min(vw - 16.);
     let top = if sessions || pane {
         super::toolbar_reveal::bar_height(s) - 4.
+    } else if ports.is_some() && vh <= 520. {
+        // Leave room for the title gap without pushing a fourth port behind the scroll hint.
+        56.
     } else if vh < 750. {
         60.
     } else {
@@ -366,7 +440,6 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
         },
         top,
     ));
-    let entries = s.entries();
     let follows_row = terminals || matches!(panel.kind, PanelKind::SlotTarget(_));
     let selected = if follows_row {
         s.highlighted_row(&entries)
@@ -383,8 +456,6 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
         36.
     } else if activity || terminals || inspector {
         44.
-    } else if commands {
-        30.
     } else {
         28.
     };
@@ -399,21 +470,21 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
         40.
     };
     let directory_extra = if let PanelKind::Directory(browser) = &panel.kind {
-        26. + if browser.truncated { 28. } else { 0. }
+        32. + if browser.truncated { 30. } else { 0. }
+    } else if moving {
+        32.
     } else {
         0.
     };
     let ports_extra = ports.as_ref().map_or(0., |p| {
-        27. + 24.
+        34. + 24.
             * [p.remote.is_some(), p.partial, p.limits.is_some(), p.api15]
                 .into_iter()
                 .filter(|show| *show)
                 .count() as f32
             + if p.locality.is_some() { 29. } else { 0. }
     });
-    let resume_extra = resume
-        .as_ref()
-        .map_or(0., |coverage| 27. + 24. * coverage.footer.len() as f32);
+    let resume_extra = resume.as_ref().map_or(0., |_| 32. + 44.);
     let mut list_max = match room {
         Some((below, above)) => {
             (below.max(above) - input_height - 42. - footer_count as f32 * 29.).clamp(60., 360.)
@@ -434,11 +505,13 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
             - if inspector { 0. } else { 56. })
         .max(60.),
     };
-    if commands {
-        list_max = list_max.min(COMMAND_ROWS * (row_height + 1.));
-    }
     // Commands under their headings, rather than the one list a search shows.
     let headed = commands && s.query().is_empty();
+    if commands {
+        list_max = list_max.min(
+            COMMAND_ROWS * (row_height + 1.) - 1. + if headed { HEADER - 4. + 1. } else { 0. },
+        );
+    }
 
     // Rows, with their content spans for the overflow hint.
     let mut list = col().key("results").w_full().pr(4.).gap(1.);
@@ -451,6 +524,8 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
         PanelKind::Picker(true) => "switcher",
         PanelKind::Picker(false) => "commands",
         PanelKind::Hosts(_) => "hosts",
+        PanelKind::SwitchHost => "switch-host",
+        PanelKind::MovePane => "move-pane",
         PanelKind::Themes => "themes",
         PanelKind::Chromes(_) => "chromes",
         PanelKind::SshAgents => "ssh-agents",
@@ -480,7 +555,21 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
     let mut section = None;
     let grouped = s.query().is_empty();
     for (i, entry) in entries.iter().enumerate() {
+        if i == 1 && matches!(panel.kind, PanelKind::Directory(_)) {
+            list = list.child(hairline().key("typed-path-rule"));
+            y += 2.;
+        }
+        // The server chooses the last restorable close. There is no preview of its target.
+        let undo =
+            (commands && entry.enabled && entry.id.as_deref() == Some(super::actions::UNDO_CLOSE))
+                .then(|| {
+                    format!(
+                        "Last restorable close on {}",
+                        s.settings.hosts[s.active].label
+                    )
+                });
         let subtitle = match &panel.kind {
+            _ if !entry.keys.is_empty() && undo.is_some() => undo.as_deref(),
             PanelKind::Choice(choice) => choice.notes.get(i).copied().flatten(),
             _ => None,
         };
@@ -568,9 +657,15 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
                 .is_some_and(|(_, id)| entry.id.as_deref() == Some(id))
         };
         let r = if let Some(port) = &entry.port {
-            super::ports::port_row(entry, port, i, inspector_selected())
+            super::ports::port_row(entry, port, i, inspector_selected(), search_focused)
         } else if let Some(summary) = &entry.program_resume {
-            super::program_resume::resume_row(entry, summary, i, inspector_selected())
+            super::program_resume::resume_row(
+                entry,
+                summary,
+                i,
+                inspector_selected(),
+                search_focused,
+            )
         } else if let Some((_, edit)) = renaming {
             rename_row(edit, row_height, entry.current, surface_id)
         } else {
@@ -635,14 +730,30 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
                     ))
             });
             let selected_row = enabled && selected == Some(i);
+            let host = match entry.action {
+                Intent::SwitchHost(i) | Intent::CreateOn(i, _) if host_picker => Some(i),
+                _ => None,
+            };
+            let cascade = submenu(&entry.action);
             let mut r = list_row(
                 Row {
                     key: panel.entry_key(i, entry.id.as_deref()),
                     surface: surface_id,
+                    search_focused,
                     activity: entry.activity.as_ref(),
                     program: entry.program,
-                    icon: None,
+                    icon: host.map(|i| s.host_icon(i)),
                     leading: match &entry.action {
+                        Intent::Theme(choice) => Some(terminal_swatch(s, choice)),
+                        Intent::CreateOn(..) | Intent::AddHostManually if entry.footer => {
+                            Some(glyph(&PLUS, 14., rgb(muted_on_popover())))
+                        }
+                        Intent::ChooseHost(_) if entry.footer => {
+                            Some(glyph(&SERVER, 14., rgb(muted_on_popover())))
+                        }
+                        Intent::AddHost if entry.footer => {
+                            Some(glyph(&NETWORK, 14., rgb(muted_on_popover())))
+                        }
                         Intent::Chrome(chrome) => {
                             Some(swatch(&s.chrome.library.resolve(chrome).1.palette))
                         }
@@ -687,33 +798,62 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
                         _ => None,
                     },
                     subtitle,
-                    label: &entry.label,
+                    label: if cascade {
+                        entry.label.trim_end_matches('…')
+                    } else {
+                        &entry.label
+                    },
                     highlights: &entry.highlights,
-                    detail: &entry.detail,
+                    detail: undo.as_deref().unwrap_or(&entry.detail),
                     detail_max_w: match &entry.action {
+                        _ if host_picker => Some(150.),
+                        _ if undo.is_some() => Some(228.),
                         Intent::Pane(_, PaneAction::ProgramResume) => Some(100.),
                         Intent::ClientAction(super::program_resume::ACTION, _) if !enabled => {
                             Some(230.)
                         }
                         _ => None,
                     },
-                    tone: entry.tone,
+                    tone: if host.is_some_and(|i| !s.hosts[i].model.connected) {
+                        Some(chip_ink(warning()))
+                    } else {
+                        entry.tone
+                    },
                     keys: &entry.keys,
                     height,
                     // The Add host list marks an added machine with its chip instead. The host
                     // filter's two choices keep the check column; its host rows use a
                     // checkbox of their own, so their column would only shift them.
-                    check: if host_filter {
+                    check: if entry.footer {
+                        None
+                    } else if host_filter {
                         matches!(
                             entry.action,
                             Intent::HostFilterAll | Intent::HostFilterOnline
                         )
                         .then_some(entry.current)
                     } else {
-                        (sessions || checks || (entry.current && !discover))
+                        (matches!(panel.kind, PanelKind::Picker(true) | PanelKind::SwitchHost)
+                            || checks
+                            || (entry.current && !discover))
                             .then_some(entry.current)
                     },
-                    followup: entry.followup,
+                    // Routing also counts dialogs as follow-ups. Only submenus need an arrow.
+                    chevron: if pane {
+                        nested.then_some(cascade)
+                    } else if commands || entry.footer {
+                        Some(cascade)
+                    } else if values
+                        || host_picker
+                        || host_filter
+                        || activity
+                        || terminals
+                        || moving
+                    {
+                        None
+                    } else {
+                        Some(entry.followup)
+                    },
                     enabled,
                     danger: entry.danger,
                     selected: selected_row,
@@ -797,14 +937,38 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
             PanelKind::Discover => s.discovery_empty_message(),
             _ => "No matches. Try another name or create a session.".to_owned(),
         };
-        list = list.child(
-            row().px(12.).py(16.).child(
+        let message = if matches!(panel.kind, PanelKind::Directory(_)) && panel.error.is_some() {
+            let tone = rgb(chip_ink(warning()));
+            row()
+                .key("directory-warning")
+                .gap(8.)
+                .center_y()
+                .child(glyph(&super::dialogs::ALERT, 14., tone))
+                .child(
+                    col()
+                        .shrink()
+                        .child(
+                            text(empty.clone())
+                                .font(medium(12.))
+                                .color(tone)
+                                .truncate()
+                                .help_when_truncated(empty),
+                        )
+                        .child(
+                            text("Check the path or choose another folder.")
+                                .font(ui(11.5))
+                                .color(rgb(muted_on_popover())),
+                        ),
+                )
+        } else {
+            row().center_y().child(
                 text(empty)
                     .font(ui(13.))
                     .color(rgb(muted_on_popover()))
                     .truncate(),
-            ),
-        );
+            )
+        };
+        list = list.child(message.px(12.).h(52.));
         y += 52.;
     }
     // The margin protects a revealed row at either fade. A short tail
@@ -895,74 +1059,38 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
             }
         }));
     }
-    let surface = col()
+    let frame = col()
         .key("menu-surface")
         .role("menu")
         .w(width)
-        .max_h(vh - 16.)
-        .preserve_focus_on_press(true);
-    let frame = if sessions
-        || host_filter
-        || activity
-        || terminals
-        || matches!(
-            panel.kind,
-            PanelKind::Session
-                | PanelKind::Host(_)
-                | PanelKind::Window
-                | PanelKind::WorkspaceRow(_)
-        ) {
-        let (alpha, shade) = if palette.dark {
-            (0.97, 0.42)
-        } else {
-            (0.99, 0.14)
+        .max_h(vh - 16.);
+    let mut surface = col().key("menu-content").max_h(vh - 16.);
+    if inspector
+        || moving
+        || matches!(panel.kind, PanelKind::Directory(_))
+        || (titled && panel.inputs.is_empty())
+    {
+        let title = match &panel.target {
+            Some(pane) if moving => format!("Move {} to tab", pane.name),
+            _ => panel.title.clone(),
         };
-        surface
-            .fill(rgb(popover()).alpha(alpha))
-            .border(
-                1.,
-                palette
-                    .border_strong
-                    .map_or_else(|| tint(if palette.dark { 0.13 } else { 0.18 }), rgb),
+        surface = surface
+            .child(
+                row().key("menu-title").h(26.).px(10.).center_y().child(
+                    text(title.clone())
+                        .font(medium(11.5))
+                        .color(rgb(muted_on_popover()))
+                        .truncate()
+                        .help_when_truncated(title),
+                ),
             )
-            .radius(12.)
-            .continuous_corners()
-            .box_shadow(shadow(0., 10., 26., rune::Color::BLACK.alpha(shade)))
-            .backdrop_blur(22.)
-    } else {
-        glass(surface, 12., true)
+            .child(
+                hairline()
+                    .key("menu-title-rule")
+                    .mb(if panel.inputs.is_empty() { 0. } else { 3. }),
+            );
     }
-    .transition(pop_in());
-    // Rune clips the element's own shadow too. Mask only the contents.
-    let mut surface = col()
-        .key("menu-content")
-        .w_full()
-        .max_h(vh - 16.)
-        .padding(5.)
-        .gap(1.)
-        .radius(12.)
-        .continuous_corners()
-        .clip_rounded(12.);
-    if inspector || matches!(panel.kind, PanelKind::Directory(_)) {
-        surface = surface.child(
-            row().h(26.).px(10.).center_y().child(
-                text(panel.title.clone())
-                    .font(medium(11.5))
-                    .color(rgb(muted()))
-                    .truncate(),
-            ),
-        );
-    }
-    if titled && panel.inputs.is_empty() {
-        surface = surface.child(
-            row().h(26.).px(10.).center_y().child(
-                text(panel.title.clone())
-                    .font(medium(11.5))
-                    .color(rgb(muted()))
-                    .truncate(),
-            ),
-        );
-    } else if titled {
+    if titled && !panel.inputs.is_empty() {
         let active_descendant = if inspector {
             panel
                 .row
@@ -995,15 +1123,7 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
             input = input.trailing(keycap("Esc", false));
         }
         surface = surface.child(
-            row()
-                .w_full()
-                .h(34.)
-                .mb(3.)
-                .px(2.)
-                .center_y()
-                .radius(8.)
-                .continuous_corners()
-                .fill(tint(0.045))
+            super::dialogs::input_well(row().key("popup-search-well").mb(3.).px(2.).center_y())
                 .child(
                     input
                         .on_edit(|s: &mut Workspace| s.edit_input(0))
@@ -1035,7 +1155,8 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
         surface = surface
             .children(ports.remote.as_deref().map(super::ports::coverage_line))
             .children(ports.partial.then(super::ports::partial_line))
-            .children(ports.limits.map(super::ports::coverage_line));
+            .children(ports.limits.map(super::ports::coverage_line))
+            .child(hairline().key("ports-preamble-rule"));
     }
     let mut results = el().w_full().min_h(0.).child(scroller);
     if overflow {
@@ -1045,13 +1166,15 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
     if let PanelKind::Directory(browser) = &panel.kind
         && browser.truncated
     {
-        surface = surface.child(
-            row().px(10.).py(6.).child(
-                text("Some entries aren't shown. Type more of the name.")
-                    .font(ui(11.5))
-                    .color(rgb(muted())),
-            ),
-        );
+        surface = surface
+            .child(hairline().key("directory-truncation-rule"))
+            .child(
+                row().px(10.).py(6.).child(
+                    text("Some entries aren't shown. Type more of the name.")
+                        .font(ui(11.5))
+                        .color(rgb(muted_on_popover())),
+                ),
+            );
     }
     if overflow {
         surface = surface.child(fx.hint_el().w_full());
@@ -1065,14 +1188,11 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
         surface = surface.child(super::ports::ports_footer(ports));
     }
     if let Some(resume) = &resume {
-        surface = surface.children(
-            resume
-                .footer
-                .iter()
-                .map(|line| super::ports::coverage_line(line)),
-        );
+        surface = surface
+            .child(hairline().key("resume-footer-rule"))
+            .child(super::program_resume::resume_footer(resume));
     }
-    let mut surface = frame.child(surface);
+    let mut surface = popup_frame(frame, surface);
     // Keep the whole surface on screen: an estimate of its height bounds the anchor.
     let estimated = input_height
         + directory_extra
@@ -1086,9 +1206,10 @@ pub fn list_popup(s: &Workspace, viewport: [f32; 2]) -> El {
     let x = ax.clamp(8., (vw - width - 8.).max(8.));
     let y = ay.clamp(8., (vh - estimated - 8.).max(8.));
     // Over Settings when opened from one of its controls: the page stays where it was, inert.
-    let mut layer = match super::settings_kit::under(panel) {
-        Some(_) => super::settings_view::settings_under(s, viewport),
-        None => overlay(),
+    let mut layer = if super::settings_kit::has_settings_ancestor(panel) {
+        super::settings_view::settings_under(s, viewport)
+    } else {
+        overlay()
     }
     .child(dismiss_layer());
     // The page under the list is inert, so the control lost focus when the list opened. The
@@ -1203,10 +1324,10 @@ fn rename_row(edit: &TextEdit, height: f32, current: bool, surface: &str) -> El 
         .pr(4.)
         .gap(8.)
         .center_y()
-        .radius(7.)
+        .radius(8.)
         .continuous_corners()
         .fill(tint(0.05))
-        .border(1., rgb(accent()).alpha(0.55))
+        .border(1.5, rgb(palette().focus_border))
         .child(el().w(14.).center().child(if current {
             glyph(&CHECK, 14., rgb(accent()))
         } else {

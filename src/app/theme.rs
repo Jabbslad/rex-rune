@@ -3,7 +3,7 @@
 use rex_rune::chrome_theme::{BUILTINS, PaletteSpec, ResolvedTheme};
 use rex_rune::settings::ChromeTheme;
 use rune::{Color, El, Icon, Shadow, Spring, SpringPair, TextStyle, Transition};
-use rune_kit::{Kit, PaletteFocus, PaletteSeed};
+use rune_kit::{Kit, PaletteFocus, PaletteSeed, SwitchLook};
 use std::{
     cell::RefCell,
     sync::{Arc, LazyLock, OnceLock},
@@ -44,25 +44,17 @@ pub fn shadow(x: f32, y: f32, blur: f32, color: Color) -> Shadow {
         inset: false,
     }
 }
-pub fn inset(y: f32, color: Color) -> Shadow {
-    Shadow {
-        x: 0.,
-        y,
-        blur: 0.,
-        spread: 0.,
-        color,
-        inset: true,
-    }
-}
 
 /// One chrome palette: the colour tokens, and the kit pinned to them, built once.
 pub struct Palette {
     spec: PaletteSpec,
     kit: OnceLock<Kit>,
     selection_strength: f32,
-    pub button_end: u32,
-    /// The characters a search matched in a list row's label, on the popover and on the
-    /// selected row: `ACCENT`, moved toward `INK` until it keeps 4.5:1 on each.
+    pub card_inset: u32,
+    pub muted_on_card_inset: u32,
+    pub warning_on_tint: u32,
+    pub danger_on_tint: u32,
+    /// Matching letters use a legible accent at rest and bold INK on the selected row.
     pub match_ink: u32,
     pub match_ink_selected: u32,
     /// The same on a destructive row: `DANGER` on the popover, and `INK` on its selected
@@ -217,6 +209,22 @@ impl Palette {
             surfaces.extend(headers);
             rex_rune::color::readable_tone(spec.accent, &surfaces, spec.dark, 4.55)
         };
+        let card_inset = over(overlay, spec.popover, if spec.dark { 0.04 } else { 0.045 });
+        // Status chips and buttons share their ink. Include the hover and pressed fills
+        // and the extra layer of a Settings card, not just the bare popover.
+        let on_tint = |tone| {
+            let backgrounds = [spec.card, spec.popover, card_inset];
+            let fills = backgrounds.map(|bg| {
+                [
+                    bg,
+                    over(tone, bg, 0.12),
+                    over(tone, bg, 0.16),
+                    over(tone, bg, 0.18),
+                    over(tone, bg, 0.20),
+                ]
+            });
+            rex_rune::color::readable_tone(tone, fills.as_flattened(), spec.dark, 4.55)
+        };
         let muted_on_popover = readable(spec.muted, spec.popover, spec.ink, 4.5);
         let muted_on_selected = readable(spec.muted, selected, spec.ink, 4.5);
         // The filter button's active neutral tint sits on the rail (resting 10%, hover 11%);
@@ -225,6 +233,17 @@ impl Palette {
         let filter_ink = readable_on_all(spec.accent, &filter_surfaces, spec.ink, overlay, 3.);
         Self {
             selection_strength,
+            card_inset,
+            muted_on_card_inset: readable_on_all(
+                spec.muted,
+                // Downloads and prompt input wells use 4.5% even on dark palettes.
+                &[spec.popover, card_inset, over(overlay, spec.popover, 0.045)],
+                spec.ink,
+                overlay,
+                4.55,
+            ),
+            warning_on_tint: on_tint(spec.warning),
+            danger_on_tint: on_tint(spec.danger),
             muted_on_rail,
             surface_rail: rail,
             stale_on_rail,
@@ -248,7 +267,11 @@ impl Palette {
             warning_on_chip: readable_chip(spec.warning),
             danger_on_chip: readable_chip(spec.danger),
             accent_on_chip,
-            focus_border: on_header(spec.accent, 3.05),
+            focus_border: {
+                let mut surfaces = pane_surfaces.to_vec();
+                surfaces.extend([card_inset, over(overlay, spec.popover, 0.10)]);
+                readable_on_all(spec.accent, &surfaces, spec.ink, overlay, 3.05)
+            },
             header_muted_faded: on_header(over(spec.muted, spec.card, 0.85), 4.55),
             header_icon_rest: on_header(over(spec.muted, spec.card, 0.70), 3.1),
             floating_rim: on_header(
@@ -260,15 +283,9 @@ impl Palette {
             muted_on_selected,
             filter_ink,
             match_ink: readable(spec.accent, spec.popover, spec.ink, 4.55),
-            match_ink_selected: readable(spec.accent, selected, spec.ink, 4.55),
+            match_ink_selected: spec.ink,
             match_danger: readable(spec.danger, spec.popover, spec.ink, 4.55),
             match_danger_selected: spec.ink,
-            button_end: rex_rune::color::readable(
-                mix(spec.accent2, spec.accent, 0.55),
-                spec.on_accent,
-                spec.accent,
-                4.5,
-            ),
             spec,
             kit: OnceLock::new(),
         }
@@ -313,6 +330,20 @@ pub fn muted_on_rail() -> u32 {
 pub fn muted_on_popover() -> u32 {
     palette().muted_on_popover
 }
+
+/// Destructive labels and validation errors share the match ink on a bare popover.
+pub fn danger_on_popover() -> u32 {
+    palette().match_danger
+}
+pub fn muted_on_card_inset() -> u32 {
+    palette().muted_on_card_inset
+}
+pub fn warning_on_tint() -> u32 {
+    palette().warning_on_tint
+}
+pub fn danger_on_tint() -> u32 {
+    palette().danger_on_tint
+}
 pub fn muted_on_selected() -> u32 {
     palette().muted_on_selected
 }
@@ -353,7 +384,7 @@ pub fn on_accent() -> u32 {
 }
 
 /// How much of its tone the `SELECTION` fill is.
-pub const SELECTION_FILL: f32 = 0.18;
+pub const SELECTION_FILL: f32 = 0.16;
 
 /// Keep small text readable even on a keycap stacked over the selected row.
 /// Compute this once per palette, keeping the normal wash wherever it fits.
@@ -426,12 +457,12 @@ pub const TILE_HEADER: f32 = 26.;
 
 /// Springs for chrome: quick and calm.
 pub const SNAPPY: Spring = Spring {
-    duration: 0.28,
+    duration: 0.22,
     bounce: 0.0,
 };
 pub const POP: Spring = Spring {
-    duration: 0.32,
-    bounce: 0.12,
+    duration: 0.26,
+    bounce: 0.08,
 };
 /// For things that must not move (terminal content). Only `Spring::NONE` lands at once.
 pub const STILL: Spring = Spring::NONE;
@@ -444,7 +475,13 @@ pub fn no_presence() -> Transition {
 
 /// A popover's entrance from its anchor: a little scale and a fade on a gentle spring.
 pub fn pop_in() -> Transition {
-    Transition::scale(0.96).springs(SpringPair::new(POP, SNAPPY))
+    Transition::scale(0.97).springs(SpringPair::new(
+        POP,
+        Spring {
+            duration: 0.18,
+            bounce: 0.,
+        },
+    ))
 }
 
 /// The colour `tint` lays over a surface: white on dark chrome, `INK` on light.
@@ -461,6 +498,10 @@ impl Palette {
         })
         .alpha(a)
     }
+    fn strong_border(&self) -> Color {
+        self.border_strong
+            .map_or_else(|| self.tint(if self.dark { 0.13 } else { 0.18 }), rgb)
+    }
     fn scrim(&self) -> Color {
         Color::BLACK.alpha(if self.dark { 0.5 } else { 0.32 })
     }
@@ -474,7 +515,7 @@ impl Palette {
                     fg: rgb(p.ink),
                     accent: rgb(p.accent),
                 },
-                PaletteFocus::Custom(rgb(p.accent)),
+                PaletteFocus::Custom(rgb(p.focus_border)),
             );
             k.dark = p.dark;
             let c = &mut k.c;
@@ -495,7 +536,23 @@ impl Palette {
             (c.border_base, c.border_muted, c.border_weak) =
                 (p.tint(0.12), p.tint(0.08), p.tint(0.06));
             (c.border_strong, c.border_hover) = (p.tint(0.2), p.tint(0.2));
-            c.border_focus = rgb(p.accent);
+            c.border_focus = rgb(p.focus_border);
+            c.bg_accent = rgb(p.accent);
+            c.layer_03 = p.tint(if p.dark { 0.10 } else { 0.09 });
+            c.layer_04 = rgb(mix(
+                rail_tint(p),
+                p.popover,
+                if p.dark { 0.16 } else { 0.14 },
+            ));
+            c.knob = if p.dark { rgb(p.ink) } else { Color::WHITE };
+            c.knob_on = rgb(p.on_accent);
+            k.metrics.switch_look = Some(SwitchLook {
+                sheen: false,
+                knob_depth: false,
+                track_border: 1.,
+                track_border_off: p.strong_border(),
+                track_border_on: c.bg_accent,
+            });
             (c.text_base, c.text_strong, c.icon_base) = (rgb(p.ink), rgb(p.ink), rgb(p.ink));
             for slot in [
                 &mut c.text_muted,
@@ -550,11 +607,13 @@ pub fn chip(e: El) -> El {
 }
 
 pub fn border_subtle() -> Color {
-    palette().border_subtle.map_or_else(|| tint(0.10), rgb)
+    let p = palette();
+    p.border_subtle
+        .map_or_else(|| p.tint(if p.dark { 0.08 } else { 0.11 }), rgb)
 }
 
 pub fn border_strong() -> Color {
-    palette().border_strong.map_or_else(|| tint(0.16), rgb)
+    palette().strong_border()
 }
 
 pub fn chip_ink(tone: u32) -> u32 {
@@ -627,11 +686,16 @@ pub fn drop_cue_border() -> u32 {
 
 /// The canvas and accent preview shared by the picker and its Settings control.
 pub fn swatch(p: &PaletteSpec) -> El {
+    swatch_pair(p.ground, p.accent)
+}
+
+pub(super) fn swatch_pair(background: u32, accent: u32) -> El {
     rune::row()
+        .key("theme-swatch")
         .size(24., 14.)
         .clip_rounded(4.)
-        .child(rune::el().size(12., 14.).fill(rgb(p.ground)))
-        .child(rune::el().size(12., 14.).fill(rgb(p.accent)))
+        .child(rune::el().size(12., 14.).fill(rgb(background)))
+        .child(rune::el().size(12., 14.).fill(rgb(accent)))
         .child(
             rune::el()
                 .pin(Some(0.), Some(0.), Some(0.), Some(0.))
@@ -641,13 +705,18 @@ pub fn swatch(p: &PaletteSpec) -> El {
 }
 
 pub fn glass(e: El, radius: f32, blur: bool) -> El {
+    let p = palette();
     let e = e
-        .fill(rgb(popover()).alpha(if palette().dark { 0.95 } else { 0.98 }))
-        .border_gradient(1., tint(0.16), tint(0.05))
+        .fill(rgb(p.popover).alpha(if p.dark { 0.97 } else { 0.99 }))
+        .border(1., p.strong_border())
         .radius(radius)
         .continuous_corners()
-        .box_shadow(shadow(0., 24., 60., drop_shadow(0.6)))
-        .box_shadow(shadow(0., 2., 6., drop_shadow(0.35)));
+        .box_shadow(shadow(
+            0.,
+            10.,
+            26.,
+            Color::BLACK.alpha(if p.dark { 0.42 } else { 0.14 }),
+        ));
     if blur { e.backdrop_blur(22.) } else { e }
 }
 
@@ -951,6 +1020,77 @@ mod tests {
         assert_eq!(indices.len(), 8);
     }
 
+    fn assert_settings(p: &Palette, name: &str) {
+        for fg in [p.muted_on_popover, p.match_danger] {
+            assert!(
+                contrast(fg, p.popover) >= 4.5,
+                "{name}: popover text {fg:06x}"
+            );
+        }
+        let overlay = if p.dark { 0xffffff } else { p.ink };
+        let inset = over(overlay, p.popover, if p.dark { 0.04 } else { 0.045 });
+        assert_eq!(p.card_inset, inset);
+        assert_eq!(p.match_ink_selected, p.ink);
+        let selected = over(p.accent, p.popover, 0.16 * p.selection_strength);
+        assert!(
+            contrast(p.muted_on_selected, selected) >= 4.5,
+            "{name}: selected"
+        );
+        for bg in [
+            p.popover,
+            inset,
+            over(overlay, p.popover, 0.04),
+            over(overlay, p.popover, 0.045),
+        ] {
+            assert!(
+                contrast(p.muted_on_card_inset, bg) >= 4.5,
+                "{name}: card text"
+            );
+        }
+        for bg in [
+            p.ground,
+            p.card,
+            p.popover,
+            inset,
+            over(overlay, p.popover, 0.10),
+        ] {
+            assert!(contrast(p.focus_border, bg) >= 3., "{name}: focus ring");
+        }
+        for bg in [p.card, p.popover, inset] {
+            for alpha in [0., 0.12, 0.16, 0.18, 0.20] {
+                for (tone, fg) in [(p.warning, p.warning_on_tint), (p.danger, p.danger_on_tint)] {
+                    assert!(
+                        contrast(fg, over(tone, bg, alpha)) >= 4.5,
+                        "{name}: {fg:06x} on {tone:06x} at {alpha}"
+                    );
+                }
+            }
+        }
+        let k = p.kit();
+        let look = k.metrics.switch_look.unwrap();
+        assert!(!look.sheen && !look.knob_depth);
+        assert_eq!(look.track_border, 1.);
+        assert_eq!(look.track_border_off, p.strong_border());
+        assert_eq!(
+            k.c.layer_04,
+            rgb(over(overlay, p.popover, if p.dark { 0.16 } else { 0.14 }))
+        );
+        assert_eq!(k.c.knob, if p.dark { rgb(p.ink) } else { Color::WHITE });
+        assert_eq!(k.c.knob_on, rgb(p.on_accent));
+        assert_eq!(k.c.bg_accent, rgb(p.accent));
+        assert_eq!(k.c.border_focus, rgb(p.focus_border));
+    }
+
+    #[test]
+    fn settings_controls_follow_ghostty_colours() {
+        use rex_rune::chrome_theme::derive::derive_from_terminal;
+        for id in ["s2-dark", "catppuccin_latte"] {
+            let terminal = ChromeTheme::from_id(id).preset().theme();
+            let spec = derive_from_terminal(&terminal, &Default::default());
+            assert_settings(&Palette::new(spec), id);
+        }
+    }
+
     #[test]
     fn rail_and_activity_ink_read_on_builtin_and_ghostty_surfaces() {
         let check = |p: &Palette| {
@@ -1077,10 +1217,7 @@ mod tests {
             set_palette(p.clone());
             let name = chrome.name();
             assert_eq!(p.kit().dark, p.dark);
-            assert!(
-                contrast(p.button_end, p.on_accent) >= 4.5,
-                "{name}: button gradient ink"
-            );
+            assert_settings(&p, name);
             assert!(
                 contrast(p.on_accent, over(p.accent, p.ground, SEARCH_CURRENT)) >= 4.5,
                 "{name}: current search match"
