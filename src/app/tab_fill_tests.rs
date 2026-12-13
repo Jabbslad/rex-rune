@@ -711,7 +711,7 @@ fn a_pin_and_its_tab_both_selected_leave_the_strip_at_rest() {
 }
 
 #[test]
-fn a_hand_scroll_outlasts_title_and_word_changes_and_paging_back_follows_again() {
+fn a_hand_scroll_outlasts_title_and_mute_changes_and_paging_back_follows_again() {
     let (mut ws, _host) = tabbed_workspace("single");
     numbered(&mut ws, "extra-7");
     let mut rt = polled_runtime_at(ws, (1024., 480.));
@@ -836,4 +836,85 @@ fn a_selected_tab_wider_than_a_narrow_strip_comes_to_rest() {
     frames(&mut rt, 120);
     assert_eq!(rt.state.tab_strip.pos.get(), offset);
     assert_eq!(rt.stats.commits, commits, "a strip at rest draws nothing");
+}
+
+fn status(
+    rt: &mut Runtime<Workspace>,
+    block: &str,
+    state: rex_rune::connection::activity::ProgramState,
+    kind: Option<rex_rune::connection::activity::BlockedKind>,
+) {
+    use rex_rune::connection::activity::StatusRecord;
+    let record = StatusRecord {
+        state,
+        kind,
+        live: true,
+        ..Default::default()
+    };
+    rt.update(|s, _| {
+        s.hosts[0]
+            .model
+            .activity
+            .insert(block.into(), [(String::new(), record)].into());
+    });
+    frames(rt, 60);
+}
+
+/// A title that shrinks lets the strip's scroll end move in under the selected tab, which
+/// stays where it is on screen. Where it now is in the strip must still be known when the
+/// title grows again.
+#[test]
+fn the_selected_tab_follows_a_title_that_grows_shrinks_and_grows_again() {
+    let (mut ws, _host) = tabbed_workspace("single");
+    numbered(&mut ws, "extra-7");
+    let mut rt = polled_runtime_at(ws, (1024., 480.));
+    frames(&mut rt, 60);
+    let key = "tab:extra-7";
+    assert!(in_view(&rt, key));
+    for (step, title) in [
+        "Building example project 0",
+        "T1",
+        "Building example project 0",
+        "T1",
+        "A far longer title than the one before it",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        rename(&mut rt, 1, title);
+        assert!(in_view(&rt, key), "step {step}, after {title:?}");
+    }
+}
+
+/// A program's status is one change that both widens its tab (a longer word) and narrows
+/// the strip (the Activity chip's label grows): the selected tab was in view in the strip
+/// as it was, and is brought back into the strip as it now is.
+#[test]
+fn the_selected_tab_follows_a_status_that_widens_a_tab_and_narrows_the_strip() {
+    use rex_rune::connection::activity::{BlockedKind, ProgramState};
+    let (mut ws, _host) = tabbed_workspace("single");
+    numbered(&mut ws, "extra-7");
+    let mut rt = polled_runtime_at(ws, (1024., 480.));
+    frames(&mut rt, 60);
+    let key = "tab:extra-7";
+    status(&mut rt, "block:b", ProgramState::Error, None);
+    assert_eq!(
+        rt.state.activity_chip().map(|s| s.label()).as_deref(),
+        Some("1 error")
+    );
+    assert!(in_view(&rt, key));
+    let (word, strip) = (rect(&rt, "tab-word:split")[2], rect(&rt, "tabs")[2]);
+    status(
+        &mut rt,
+        "block:b",
+        ProgramState::Blocked,
+        Some(BlockedKind::Permission),
+    );
+    assert_eq!(
+        rt.state.activity_chip().map(|s| s.label()).as_deref(),
+        Some("1 needs you")
+    );
+    assert!(rect(&rt, "tab-word:split")[2] > word, "the word grew");
+    assert!(rect(&rt, "tabs")[2] < strip, "the strip narrowed");
+    assert!(in_view(&rt, key));
 }

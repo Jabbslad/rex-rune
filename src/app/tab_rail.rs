@@ -358,43 +358,88 @@ fn append_tabs(s: &Workspace, cx: SlotCtx<'_>, mut names: El) -> (El, f32, f32) 
     (names, floors, reserved)
 }
 
-/// Keep a visible selection in view when a title or status changes the layout.
-/// Compare both layouts at the current scroll offset so paging away still works.
-/// Edges are remembered with the element they belong to: two elements that both read as
+/// Where [`follow_selected`] last saw the selected tab of a strip.
+#[derive(Clone, Debug)]
+pub struct Followed {
+    key: String,
+    /// Its edges in the strip's content.
+    edges: [f32; 2],
+    /// How wide the viewport was then, and how far the strip was scrolled.
+    room: f32,
+    offset: f32,
+}
+
+/// Keep a visible selection in view when a title or status changes the layout: reveal it
+/// when it moved in the strip's content, was in view where it stood and is clipped now.
+/// Both places are judged at the current scroll offset, so paging away still works. Where
+/// it stood is judged in the viewport as wide as it was then, if that was wider: one change
+/// can both move the tab and narrow the strip (a status word that also widens the Activity
+/// chip). A strip that only changes width over a tab that keeps its place is not answered
+/// here: `poll` and `reveal_slot_tabs` reveal after a resize or a bar change.
+/// The place is remembered with the element it belongs to: two elements that both read as
 /// selected in one strip (a pin and its tab, over a stale cached view) would otherwise take
 /// each other's edges for their own and scroll the strip back and forth without end.
 pub(super) fn follow_selected(tab: El, slot: Option<SlotId>, key: String) -> El {
     tab.on_layout_tx(move |s: &mut Workspace, [x, _, width, _], tx| {
-        let rail = match slot {
-            Some(id) => {
-                let Some(slot) = s.slots.get_mut(id) else {
-                    return;
-                };
-                &mut slot.rail
-            }
-            None => &mut s.tab_strip,
+        let Some(rail) = rail_mut(s, slot) else {
+            return;
         };
-        let offset = rail.pos.get()[0];
+        let (offset, room) = (rail.pos.get()[0], rail.viewport[2]);
         let left = x - rail.viewport[0] + offset;
         let edges = [left, left + width];
-        let room = rail.viewport[2];
-        let visible = |[start, end]: [f32; 2]| {
-            // A narrow strip can show only part of a wide tab.
+        // A narrow strip can show only part of a wide tab.
+        let visible = |[start, end]: [f32; 2], room: f32| {
             end.min(offset + room) - start.max(offset) >= (end - start).min(room) - 0.5
         };
-        let was = match &mut rail.selected_edges {
-            Some((owner, last)) if *owner == key => Some(std::mem::replace(last, edges)),
+        let was = match &mut rail.followed {
+            Some(last) if last.key == key => {
+                let moved = (0..2).any(|edge| (last.edges[edge] - edges[edge]).abs() > 0.5);
+                let was = moved && visible(last.edges, last.room.max(room));
+                (last.edges, last.room, last.offset) = (edges, room, offset);
+                was
+            }
             other => {
-                *other = Some((key.clone(), edges));
-                None
+                let key = key.clone();
+                *other = Some(Followed {
+                    key,
+                    edges,
+                    room,
+                    offset,
+                });
+                false
             }
         };
-        if was.is_some_and(visible) && !visible(edges) {
+        if was && !visible(edges, room) {
             tx.scroll_into_view(key.clone());
         } else {
             tx.live_only();
         }
     })
+}
+
+fn rail_mut(s: &mut Workspace, slot: Option<SlotId>) -> Option<&mut TabStrip> {
+    match slot {
+        Some(id) => s.slots.get_mut(id).map(|slot| &mut slot.rail),
+        None => Some(&mut s.tab_strip),
+    }
+}
+
+/// The row of tabs took a new width. A title that shrinks can pull the strip's scroll end in
+/// under the selected tab: the tab stays where it is in the window, so its own layout report
+/// never runs, yet it is somewhere else in the content, by as much as the scroll moved. When
+/// the tab moved as well, its own report follows this one and decides.
+pub(super) fn content_resized(s: &mut Workspace, slot: Option<SlotId>, width: f32) {
+    let Some(rail) = rail_mut(s, slot) else {
+        return;
+    };
+    if std::mem::replace(&mut rail.content, width) == width {
+        return;
+    }
+    let offset = rail.pos.get()[0];
+    if let Some(last) = &mut rail.followed {
+        let pulled = offset - std::mem::replace(&mut last.offset, offset);
+        last.edges = last.edges.map(|edge| edge + pulled);
+    }
 }
 
 impl TabStrip {
@@ -484,11 +529,7 @@ pub(super) fn slot_tabs(s: &Workspace, cx: SlotCtx<'_>, id: SlotId) -> (El, f32)
                 .key(format!("slot-names:{}", id.0))
                 .gap(2.)
                 .h_full()
-                .on_layout(move |s: &mut Workspace, r| {
-                    if let Some(slot) = s.slots.get_mut(id) {
-                        slot.rail.content = r[2];
-                    }
-                }),
+                .on_layout(move |s: &mut Workspace, r| content_resized(s, Some(id), r[2])),
         );
         if cx.area[2] >= 136. && reserved > 0. {
             // Leave the picker 38 pt on tight rows and 46 pt otherwise,

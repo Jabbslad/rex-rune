@@ -354,7 +354,7 @@ pub(super) fn tab_track(s: &Workspace, track: f32, pill: f32) -> El {
         .key("tab-names")
         .h(pill)
         .gap(2.)
-        .on_layout(|s: &mut Workspace, r| s.tab_strip.content = r[2]);
+        .on_layout(|s: &mut Workspace, r| tab_rail::content_resized(s, None, r[2]));
     for (index, pin) in pins.iter().enumerate() {
         let (label, state, active) = s.pin_presentation(pin);
         let go = pin.clone();

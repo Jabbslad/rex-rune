@@ -289,8 +289,8 @@ pub struct Workspace {
 pub struct TabStrip {
     pub room: f32,
     pub viewport: [f32; 4],
-    /// The selected tab's element key and content-relative edges, as last laid out.
-    pub selected_edges: Option<(String, [f32; 2])>,
+    /// The selected tab as its strip last saw it (`tab_rail::follow_selected`).
+    pub followed: Option<super::tab_rail::Followed>,
     pub content: f32,
     pub pos: rune::Live<[f32; 2]>,
     pub fade: [rune::Live<f32>; 2],
@@ -301,7 +301,7 @@ impl Default for TabStrip {
         Self {
             room: 0.,
             viewport: [0.; 4],
-            selected_edges: None,
+            followed: None,
             content: 0.,
             pos: rune::Live::new([0.; 2]),
             fade: [rune::Live::new(0.35), rune::Live::new(1.)],
