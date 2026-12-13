@@ -408,8 +408,12 @@ fn status_at(layout: &InstallLayout, exe: Option<&Path>, running: &str) -> Insta
             binary,
             version: receipt.version,
         })
-    } else if configured && current && installed == running {
-        InstallStatus::Channel(InstallChannel::Tarball)
+    } else if current && installed == running {
+        InstallStatus::Channel(if configured {
+            InstallChannel::Tarball
+        } else {
+            InstallChannel::ManualTarball
+        })
     } else {
         unmanaged
     }
@@ -420,9 +424,18 @@ fn status_at(layout: &InstallLayout, exe: Option<&Path>, running: &str) -> Insta
 pub fn install(
     config: &CheckConfig,
     expected: &str,
+    progress: impl FnMut(Progress),
+) -> Result<Installed> {
+    install_checked(status(&config.current_version), config, expected, progress)
+}
+
+fn install_checked(
+    live: InstallStatus,
+    config: &CheckConfig,
+    expected: &str,
     mut progress: impl FnMut(Progress),
 ) -> Result<Installed> {
-    match status(&config.current_version) {
+    match live {
         InstallStatus::Restart(installed) => return Ok(installed),
         InstallStatus::Channel(InstallChannel::Tarball) => {}
         _ => bail!("the running app no longer matches a verified install.sh installation"),

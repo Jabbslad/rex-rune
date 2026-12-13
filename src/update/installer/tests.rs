@@ -927,7 +927,7 @@ fn desktop_launch_without_the_custom_bin_setting_can_restart_but_never_write_the
     let deleted = bin.with_file_name("rex-rune (deleted)");
     assert_eq!(
         status_at(&layout, Some(&bin), "0.7.3"),
-        InstallStatus::Channel(InstallChannel::Unmanaged)
+        InstallStatus::Channel(InstallChannel::ManualTarball)
     );
     assert_eq!(
         status_at(&layout, Some(&deleted), "0.7.2"),
@@ -936,6 +936,27 @@ fn desktop_launch_without_the_custom_bin_setting_can_restart_but_never_write_the
             version: "0.7.3".into()
         })
     );
+}
+
+#[test]
+fn stale_click_returns_the_disk_version_before_any_install_work() {
+    let (_tmp, root) = temp_dir();
+    let layout = layout(&root);
+    let deleted = layout.binary.with_file_name("rex-rune (deleted)");
+    let config = CheckConfig {
+        current_version: "0.7.1".into(),
+        manifest_url: "invalid:".into(),
+        state_path: root.join("state.json"),
+        ..CheckConfig::default()
+    };
+    let live = status_at(&layout, Some(&deleted), &config.current_version);
+    let installed = install_checked(live, &config, "0.7.2", |_| {
+        panic!("unexpected install work")
+    })
+    .unwrap();
+    assert_eq!(installed.binary, layout.binary);
+    assert_eq!(installed.version, "0.7.3");
+    assert!(!config.state_path.exists());
 }
 
 #[test]

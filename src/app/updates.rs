@@ -43,6 +43,8 @@ pub struct Updates {
     pub config: CheckConfig,
     pub checking: bool,
     showing: bool,
+    #[cfg(test)]
+    pub disk_status: Option<InstallStatus>,
     pub installation: Installation,
     pub last_error: Option<String>,
     pub next_check: Option<Instant>,
@@ -88,6 +90,7 @@ impl Default for Updates {
                 config,
                 checking: false,
                 showing: false,
+                disk_status: None,
                 last_error: None,
                 next_check: None,
                 env_opt_out: false,
@@ -119,7 +122,7 @@ impl Default for Updates {
 }
 
 impl Updates {
-    pub(super) fn apply_status(&mut self, status: InstallStatus) {
+    fn apply_status(&mut self, status: InstallStatus) {
         match status {
             InstallStatus::Restart(Installed { binary, version }) => {
                 self.channel = InstallChannel::Tarball;
@@ -590,21 +593,26 @@ impl Workspace {
                 // actions together instead of offering Retry on an unrelated binary.
                 let result =
                     result.map_err(|error| (error, installer::status(&config.current_version)));
-                handle.update(move |s, _| match result {
-                    Ok(installed) => {
-                        s.updates.apply_status(InstallStatus::Restart(installed));
-                        s.inform("Update installed. Settings → Updates offers Restart to finish.");
-                    }
-                    Err((error, status)) => {
-                        s.updates.installation = Installation::Failed(format!("{error:#}"));
-                        s.updates.apply_status(status);
-                    }
-                });
+                handle.update(move |s, _| s.finish_tarball_update(result));
             });
         if let Err(error) = spawn {
             self.updates.installation =
                 Installation::Failed(format!("could not start update worker: {error}"));
         }
+    }
+
+    pub(super) fn finish_tarball_update(
+        &mut self,
+        result: Result<Installed, (anyhow::Error, InstallStatus)>,
+    ) {
+        let status = match result {
+            Ok(installed) => InstallStatus::Restart(installed),
+            Err((error, status)) => {
+                self.updates.installation = Installation::Failed(format!("{error:#}"));
+                status
+            }
+        };
+        self.finish_install_status(status, true);
     }
 
     /// Ask the package's root helper for `version`, on a worker: it waits for polkit's
@@ -698,9 +706,29 @@ impl Workspace {
         self.sync_panel_terminal_guard();
     }
 
+    fn finish_install_status(&mut self, status: InstallStatus, announce: bool) {
+        self.updates.apply_status(status);
+        if announce {
+            self.announce_installed();
+        }
+    }
+
+    fn announce_installed(&mut self) {
+        if let Installation::Ready(_, Some(version)) = &self.updates.installation {
+            self.inform(format!(
+                "Rex Rune {} is installed. Restart from Settings → Updates to use it.",
+                rex_rune::format_version(version)
+            ));
+        }
+    }
+
     /// Explicit user-requested check (from Settings → Updates or Commands).
     pub fn check_updates_now(&mut self) {
-        self.spawn_update_check(Check::Manual);
+        if matches!(self.updates.installation, Installation::Ready(..)) {
+            self.announce_installed();
+        } else {
+            self.spawn_update_check(Check::Manual);
+        }
     }
 
     /// Poll background update timer in `app::poll`.
@@ -716,12 +744,10 @@ impl Workspace {
             return false;
         }
         // Opening the page verifies local files even with network checks disabled.
-        // Tests supply a synthetic channel and receipt status, never the host's.
-        if !cfg!(test)
-            && entering
+        if entering
             && matches!(
                 self.updates.channel,
-                InstallChannel::Tarball | InstallChannel::Unmanaged
+                InstallChannel::Tarball | InstallChannel::ManualTarball | InstallChannel::Unmanaged
             )
             && !matches!(self.updates.installation, Installation::Working(_))
         {
@@ -752,26 +778,41 @@ impl Workspace {
         if manual {
             self.updates.last_error = None;
         }
+        // Headless tests supply the disk result without reading the host's receipt.
+        #[cfg(test)]
+        if let Some(status) = self.updates.disk_status.take() {
+            self.finish_check_status(status, manual, None);
+            return;
+        } else if local {
+            self.updates.checking = false;
+            return;
+        }
         let config = self.updates.config.clone();
         let handle = self.handle.clone();
         let spawn = std::thread::Builder::new()
             .name("rex-update-check".into())
             .spawn(move || {
-                let result = (!local).then(|| check_for_updates(&config, manual));
                 let status = installer::status(&config.current_version);
-                handle.update(move |s, _| {
-                    s.updates.checking = false;
-                    s.updates.apply_status(status);
-                    if let Some(result) = result
-                        && !s.updates.installation.busy()
-                    {
-                        s.finish_update_check(manual, result);
-                    }
-                });
+                let result = (!local && !matches!(status, InstallStatus::Restart(_)))
+                    .then(|| check_for_updates(&config, manual));
+                handle.update(move |s, _| s.finish_check_status(status, manual, result));
             });
         if let Err(error) = spawn {
             self.updates.checking = false;
             self.updates.last_error = Some(format!("could not start update check: {error}"));
+        }
+    }
+
+    fn finish_check_status(
+        &mut self,
+        status: InstallStatus,
+        manual: bool,
+        result: Option<anyhow::Result<(CheckOutcome, UpdateState)>>,
+    ) {
+        self.updates.checking = false;
+        self.finish_install_status(status, manual);
+        if let Some(result) = result {
+            self.finish_update_check(manual, result);
         }
     }
 

@@ -463,6 +463,8 @@ pub enum InstallChannel {
         hint: Option<String>,
     },
     Tarball,
+    /// A verified install.sh binary outside this launch's configured bin directory.
+    ManualTarball,
     Unmanaged,
 }
 
@@ -555,7 +557,7 @@ impl InstallChannel {
             Self::Pacman { .. } => "pacman",
             Self::Deb { .. } => "deb",
             Self::OtherPackage { channel, .. } => channel,
-            Self::Tarball => "tarball",
+            Self::Tarball | Self::ManualTarball => "tarball",
             Self::Unmanaged => "unmanaged",
         }
     }
@@ -568,7 +570,7 @@ impl InstallChannel {
             Self::Pacman { omarchy: false, .. } => "Arch Linux package (pacman)".into(),
             Self::Deb { .. } => "Debian / Ubuntu package (.deb)".into(),
             Self::OtherPackage { channel, .. } => format!("System package ({channel})"),
-            Self::Tarball => "Release installer (install.sh)".into(),
+            Self::Tarball | Self::ManualTarball => "Release installer (install.sh)".into(),
             Self::Unmanaged => "Standalone binary".into(),
         }
     }
@@ -629,6 +631,11 @@ impl InstallChannel {
                     }
                 }
             }
+            Self::ManualTarball => ChannelGuidance {
+                summary: format!("Rex Rune {version} is available. Run install.sh from the original installation environment."),
+                detail: "This release was installed in a different bin directory. Run install.sh with the original XDG_BIN_HOME to update it.".into(),
+                command: Some(INSTALL_SCRIPT_COMMAND.into()),
+            },
             Self::Tarball => ChannelGuidance {
                 summary: format!(
                     "Rex Rune {version} is available. Open Settings → Updates to install it."

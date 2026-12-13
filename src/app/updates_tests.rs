@@ -268,17 +268,18 @@ fn a_verified_disk_upgrade_supersedes_the_cached_release_and_a_stale_retry() {
     ws.updates.config.current_version = "0.18.0".into();
     ws.updates.state.latest_version = Some("0.19.0".into());
     ws.updates.installation = Installation::Failed("previous failure".into());
-    ws.open_updates_settings();
-    let mut rt = runtime(ws);
-    settle(&mut rt);
-    assert!(has(&rt, "updates-install-now"));
+    ws.settings.updates.check = false;
+    let mut rt = polled_runtime(ws);
     rt.update(|s, _| {
-        s.updates.apply_status(InstallStatus::Restart(Installed {
+        s.updates.disk_status = Some(InstallStatus::Restart(Installed {
             binary: "/nonexistent/rex-rune".into(),
             version: "0.19.1".into(),
-        }))
+        }));
+        s.open_updates_settings();
     });
     settle(&mut rt);
+    assert!(!rt.state.updates.checking);
+    assert!(rt.state.notices.is_empty());
     assert!(page_says(&rt, "0.18.0"));
     assert!(page_says(&rt, "Rex Rune 0.19.1 is installed"));
     assert!(has(&rt, "updates-restart"));
@@ -294,9 +295,11 @@ fn a_verified_disk_upgrade_supersedes_the_cached_release_and_a_stale_retry() {
     }
 
     // A subsequent custom replacement invalidates the previous restart target too.
+    rt.update(|s, tx| s.close_panel(tx));
+    settle(&mut rt);
     rt.update(|s, _| {
-        s.updates
-            .apply_status(InstallStatus::Channel(InstallChannel::Unmanaged))
+        s.updates.disk_status = Some(InstallStatus::Channel(InstallChannel::Unmanaged));
+        s.open_updates_settings();
     });
     settle(&mut rt);
     assert!(page_says(&rt, "Standalone binary"));
@@ -304,6 +307,67 @@ fn a_verified_disk_upgrade_supersedes_the_cached_release_and_a_stale_retry() {
     assert!(!page_says(&rt, "Release installer"));
     assert!(!has(&rt, "updates-restart"));
     assert!(!has(&rt, "updates-install-now"));
+    let _ = std::fs::remove_file(&rt.state.settings_path);
+}
+
+#[test]
+fn a_manual_check_outside_settings_announces_the_installed_version() {
+    use rex_rune::update::{InstallStatus, Installed};
+    let mut ws = workspace();
+    ws.updates.channel = InstallChannel::Tarball;
+    ws.updates.disk_status = Some(InstallStatus::Restart(Installed {
+        binary: "/nonexistent/rex-rune".into(),
+        version: "99.1.0".into(),
+    }));
+    ws.check_updates_now();
+    assert!(!ws.updates.checking);
+    assert!(
+        ws.notices.iter().any(
+            |n| n.text.contains("99.1.0 is installed") && n.text.contains("Settings → Updates")
+        )
+    );
+    assert!(ws.restart.lock().unwrap().is_none());
+    let _ = std::fs::remove_file(&ws.settings_path);
+}
+
+#[test]
+fn an_external_upgrade_during_download_announces_restart_instead_of_retry() {
+    use rex_rune::update::{InstallStatus, Installed};
+    let mut ws = workspace();
+    ws.updates.channel = InstallChannel::Tarball;
+    ws.updates.installation = Installation::Working("Downloading…".into());
+    ws.finish_tarball_update(Err((
+        anyhow::anyhow!("receipt changed"),
+        InstallStatus::Restart(Installed {
+            binary: "/nonexistent/rex-rune".into(),
+            version: "99.1.0".into(),
+        }),
+    )));
+    assert!(matches!(ws.updates.installation, Installation::Ready(..)));
+    assert!(
+        ws.notices
+            .iter()
+            .any(|n| n.text.contains("99.1.0 is installed"))
+    );
+    assert!(ws.restart.lock().unwrap().is_none());
+    let _ = std::fs::remove_file(&ws.settings_path);
+}
+
+#[test]
+fn a_verified_install_outside_the_configured_bin_has_manual_guidance() {
+    let mut ws = workspace();
+    ws.updates.channel = InstallChannel::Tarball;
+    ws.updates.state.latest_version = Some("99.0.0".into());
+    ws.updates.disk_status = Some(rex_rune::update::InstallStatus::Channel(
+        InstallChannel::ManualTarball,
+    ));
+    ws.open_updates_settings();
+    let mut rt = polled_runtime(ws);
+    settle(&mut rt);
+    assert!(page_says(&rt, "Release installer"));
+    assert!(page_says(&rt, "XDG_BIN_HOME"));
+    assert!(!has(&rt, "updates-install-now"));
+    assert!(!has(&rt, "updates-install-auto-switch"));
     let _ = std::fs::remove_file(&rt.state.settings_path);
 }
 
