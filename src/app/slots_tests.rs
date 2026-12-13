@@ -3450,3 +3450,269 @@ fn lone_tab_reserves_the_full_status_before_optional_glyphs_and_duplicate_names(
         }
     }
 }
+
+fn switch_apps(rt: &mut Runtime<Workspace>) {
+    rt.window_focus(false);
+    frames(rt);
+    rt.window_focus(true);
+    frames(rt);
+}
+
+/// #371: every right-click menu and the second lists behind one close when the window stops
+/// being the front one; what a person may be in the middle of stays.
+#[test]
+fn window_focus_loss_closes_every_context_menu_and_no_other_panel() {
+    let (mut rt, rx) = fixture_at(true, (1280., 800.));
+    let pin = rex_rune::settings::PinnedTab {
+        endpoint: rt.state.settings.hosts[1].endpoint.clone(),
+        session: "s1".into(),
+        window: "w".into(),
+        label: "Tab 1".into(),
+    };
+    let visit = Visit {
+        host: rt.state.hosts[0].id,
+        session: "s0".into(),
+        window: Some("w".into()),
+    };
+    rt.update(|s, tx| {
+        s.settings.pinned_tabs.push(pin.clone());
+        s.split_workspace(SplitAxis::Horizontal, tx);
+    });
+    frames(&mut rt);
+    rt.window_focus(true);
+    frames(&mut rt);
+    let saved = rt.state.settings.workspaces[0].id.clone();
+    let (host, session) = (
+        rt.state.active,
+        rt.state.model().selected.clone().expect("a session"),
+    );
+    type Open = Box<dyn Fn(&mut Workspace)>;
+    type Is = fn(&PanelKind) -> bool;
+    let menus: Vec<(&str, Is, Open)> = vec![
+        (
+            "pane",
+            |k| matches!(k, PanelKind::Pane),
+            Box::new(|s| s.pane_menu("block:shared".into(), None)),
+        ),
+        ("tab", |k| matches!(k, PanelKind::Window), {
+            let session = session.clone();
+            Box::new(move |s| s.tab_menu(host, &session, "w", (40., 40.)))
+        }),
+        ("pinned tab", |k| matches!(k, PanelKind::Pinned(_)), {
+            let pin = pin.clone();
+            Box::new(move |s| s.pin_menu(pin.clone(), (40., 40.)))
+        }),
+        ("session", |k| matches!(k, PanelKind::Session), {
+            let session = session.clone();
+            Box::new(move |s| s.session_menu(host, session.clone(), (40., 40.)))
+        }),
+        (
+            "host",
+            |k| matches!(k, PanelKind::Host(1)),
+            Box::new(|s| s.host_menu(1, (40., 40.))),
+        ),
+        (
+            "slot",
+            |k| matches!(k, PanelKind::SlotMenu(_)),
+            Box::new(|s| s.open_slot_menu(SlotId(0), "slot-picker:0")),
+        ),
+        (
+            "workspace",
+            |k| matches!(k, PanelKind::WorkspaceSplitMenu),
+            Box::new(|s| s.open_workspace_split_menu()),
+        ),
+        (
+            "workspace row",
+            |k| matches!(k, PanelKind::WorkspaceRow(_)),
+            {
+                let saved = saved.clone();
+                Box::new(move |s| s.open_workspace_row_menu(&saved, (40., 40.)))
+            },
+        ),
+        // A second list keeps no way back to the menu it came from.
+        (
+            "add to workspace",
+            |k| matches!(k, PanelKind::AddToWorkspace(_)),
+            {
+                let (session, visit) = (session.clone(), visit.clone());
+                Box::new(move |s| {
+                    s.tab_menu(host, &session, "w", (40., 40.));
+                    s.open_add_to_workspace(visit.clone());
+                })
+            },
+        ),
+    ];
+    for r in &rx {
+        r.try_iter().count();
+    }
+    for (name, is, open) in &menus {
+        // Over Settings too: a menu replaces what was open, so nothing waits under it.
+        rt.update(|s, tx| {
+            s.perform(Intent::Settings, tx);
+            open(s)
+        });
+        frames(&mut rt);
+        assert!(
+            rt.state
+                .panel
+                .as_ref()
+                .is_some_and(|p| is(&p.kind) && p.back.is_none()),
+            "the {name} menu did not open"
+        );
+        assert!(has(&rt, "menu-surface"), "{name}");
+        switch_apps(&mut rt);
+        assert!(rt.state.panel.is_none(), "the {name} menu stayed open");
+        for _ in 0..30 {
+            rt.frame(1. / 60.);
+        }
+        assert!(!has(&rt, "menu-surface"), "the {name} menu is still drawn");
+    }
+    assert!(rx.iter().all(|r| !r.try_iter().any(|c| matches!(
+        c,
+        HostCommand::Navigate { .. }
+            | HostCommand::Request { .. }
+            | HostCommand::NewTerminal { .. }
+            | HostCommand::Terminal { .. }
+    ))));
+
+    type Run = Box<dyn Fn(&mut Workspace, &mut rune::Tx)>;
+    let action = |name: &'static str| -> Run {
+        Box::new(move |s, tx| {
+            actions::run(s, name, &Value::Null, tx);
+        })
+    };
+    let others: Vec<(&str, Run)> = vec![
+        ("the switcher", action("session.switch")),
+        ("Commands", action("client.palette.toggle")),
+        ("Activity", action(crate::app::activity_list::ACTION)),
+        ("Settings", action("client.settings")),
+        (
+            "a Settings picker",
+            Box::new(|s, tx| {
+                s.perform(Intent::Settings, tx);
+                s.perform(Intent::ChooseTheme, tx);
+            }),
+        ),
+        (
+            "the host filter",
+            Box::new(|s, tx| s.perform(Intent::OpenHostFilter, tx)),
+        ),
+        ("a rename draft", {
+            let session = session.clone();
+            Box::new(move |s, tx| {
+                let target = s.tab_target(host, &session, "w").expect("the tab");
+                s.perform(
+                    Intent::Window(target, crate::app::tabs::TabAction::Rename),
+                    tx,
+                );
+            })
+        }),
+        ("a confirmation", {
+            let session = session.clone();
+            Box::new(move |s, tx| {
+                let target = s.tab_target(host, &session, "w").expect("the tab");
+                s.perform(
+                    Intent::Window(target, crate::app::tabs::TabAction::Close),
+                    tx,
+                );
+            })
+        }),
+    ];
+    for (name, open) in &others {
+        rt.update(|s, tx| open(s, tx));
+        frames(&mut rt);
+        let kind = |rt: &Runtime<Workspace>| {
+            rt.state
+                .panel
+                .as_ref()
+                .map(|p| std::mem::discriminant(&p.kind))
+        };
+        let before = kind(&rt);
+        assert!(before.is_some(), "{name} did not open");
+        switch_apps(&mut rt);
+        assert_eq!(kind(&rt), before, "{name} closed");
+        rt.update(|s, tx| s.close_panel(tx));
+        frames(&mut rt);
+    }
+}
+
+/// #357: a slot's selected tab follows a title or a status word that moves it, in that slot
+/// only, and not once the person has scrolled it out of sight.
+#[test]
+fn a_slot_rail_scrolled_away_by_hand_stays_put_through_title_and_word_changes() {
+    let (mut ws, _rx) = two_hosts(true, (1280., 720.));
+    for index in 0..2 {
+        ws.hosts[index].model.views.insert(
+            format!("s{index}"),
+            super::workspaces_tests::view_of(
+                &[
+                    "w", "second", "third", "fourth", "fifth", "sixth", "seventh", "last",
+                ],
+                index,
+            ),
+        );
+    }
+    let mut rt = polled_runtime_at(ws, (1280., 720.));
+    rt.check_live_only(false);
+    let settle = |rt: &mut Runtime<Workspace>| {
+        for _ in 0..15 {
+            frames(rt);
+        }
+    };
+    let offset = |rt: &Runtime<Workspace>, slot: u64| {
+        rt.state.slots.get(SlotId(slot)).unwrap().rail.pos.get()[0]
+    };
+    let shown = |rt: &Runtime<Workspace>| {
+        let [start, _, room, _] = rect(rt, "slot-tabs:0");
+        let [x, _, w, _] = rect(rt, "slot-tab:0:last");
+        x >= start - 1. && x + w <= start + room + 1.
+    };
+    let rename = |rt: &mut Runtime<Workspace>, index: usize, label: &str| {
+        rt.update(|s, _| {
+            let view = s.hosts[0].model.views.get_mut("s0").unwrap();
+            view.windows[index].label = Some(label.into());
+        });
+    };
+    rt.update(|s, tx| {
+        s.split_workspace(SplitAxis::Horizontal, tx);
+        s.choose_slot(SlotId(0), visit(s, 0, "s0", Some("last")), tx);
+    });
+    settle(&mut rt);
+    assert!(shown(&rt));
+    let sibling = offset(&rt, 1);
+
+    // Scrolling by hand redraws nothing: the selected tab only notes where it is.
+    click(&mut rt, "slot-previous-tabs:0");
+    rt.frame(1. / 60.);
+    let commits = rt.stats.commits;
+    settle(&mut rt);
+    assert_eq!(rt.stats.commits, commits, "a scroll runs no view");
+    click(&mut rt, "slot-previous-tabs:0");
+    settle(&mut rt);
+    let away = offset(&rt, 0);
+    assert!(!shown(&rt), "scrolled out of sight");
+    rename(&mut rt, 0, "Building example project");
+    settle(&mut rt);
+    rt.update(|s, _| {
+        let target = s.tab_target(0, "s0", "second").expect("a tab");
+        s.set_tab_muted(&target, true);
+    });
+    settle(&mut rt);
+    assert!(has(&rt, "slot-tab-muted:0:second"));
+    assert_eq!(offset(&rt, 0), away, "the hand's scroll stays");
+    assert_eq!(offset(&rt, 1), sibling);
+
+    // Back in sight by hand, it follows again.
+    for _ in 0..4 {
+        click(&mut rt, "slot-next-tabs:0");
+        settle(&mut rt);
+    }
+    assert!(shown(&rt));
+    rename(&mut rt, 1, "Running the integration tests");
+    settle(&mut rt);
+    assert!(shown(&rt), "a longer title before it");
+    rename(&mut rt, 7, "The selected tab's own long title");
+    settle(&mut rt);
+    assert!(shown(&rt), "its own longer title");
+    assert_eq!(offset(&rt, 1), sibling);
+}
