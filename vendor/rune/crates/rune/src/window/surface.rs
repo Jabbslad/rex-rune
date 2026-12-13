@@ -451,6 +451,25 @@ pub(crate) fn surface_config_from_caps(
 /// `desired_maximum_frame_latency` and Wayland present-mode selection reflect it.
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(clippy::too_many_arguments)]
+pub(crate) fn surface_config_with_latency(
+    surface: &wgpu::Surface,
+    adapter: &wgpu::Adapter,
+    size: (u32, u32),
+    srgb_blend: bool,
+    frame_callback_paced: bool,
+    wide_color: bool,
+    wide_color_blend: WideColorBlend,
+    vsync: bool,
+    frame_latency: u32,
+) -> Option<(wgpu::SurfaceConfiguration, Option<wgpu::CompositeAlphaMode>)> {
+    surface_config_scoped(
+        surface, adapter, size, srgb_blend, frame_callback_paced, wide_color, wide_color_blend, vsync, frame_latency, false,
+    )
+}
+
+/// Only top-level windows participate in Rex's presentation override.
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::too_many_arguments)]
 pub(in crate::window) fn surface_config_scoped(
     surface: &wgpu::Surface,
     adapter: &wgpu::Adapter,
@@ -502,7 +521,7 @@ pub(crate) fn surface_config_with_blend(
     wide_color_blend: WideColorBlend,
     vsync: bool,
 ) -> Option<(wgpu::SurfaceConfiguration, Option<wgpu::CompositeAlphaMode>)> {
-    surface_config_scoped(
+    surface_config_with_latency(
         surface,
         adapter,
         size,
@@ -512,7 +531,6 @@ pub(crate) fn surface_config_with_blend(
         wide_color_blend,
         vsync,
         FRAME_LATENCY,
-        false,
     )
 }
 

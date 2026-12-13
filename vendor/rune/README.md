@@ -234,6 +234,10 @@ Rex carries the same fix.
   choice only for native top-level windows. Creation, recovery, reattachment
   and Windows CPU-to-GPU handover use the capabilities Rune already queried.
   Embedded surfaces and overlays always keep upstream policy.
+  At `1830f3f9`, [#6671](https://github.com/anomalyco/rune/pull/6671) passes
+  the embedding host’s own frame latency. Keep Rune’s
+  `surface_config_with_latency` entry point and pass that latency through to
+  `surface_config_scoped` with `top_level = false`.
   The Rex-only `src/window/present.rs` implements the override;
   `src/window/surface.rs` and the `top_level` field of upstream's shared
   `SurfaceParams` in `src/window/surface/setup.rs` scope it: native windows set
@@ -266,12 +270,10 @@ Rex carries the same fix.
   ([#4442](https://github.com/anomalyco/rune/pull/4442)) never touches the
   present mode.
   Upstream [#4710](https://github.com/anomalyco/rune/pull/4710) (`1eee23ec`)
-  adds `WideColorBlend` and moves the configuration body into
-  `surface_config_with_blend`, so that is now the wrapper passing
-  `top_level = false` and `surface_config_scoped` takes the blend beside
-  `top_level`; `surface_config_with` is upstream's own again, and the patched
-  imports in `setup.rs` and `handover.rs` name `surface_config_scoped` in its
-  place. Upstream [#4666](https://github.com/anomalyco/rune/pull/4666)
+  adds `WideColorBlend`. Today, `surface_config_with_blend` calls the same
+  latency wrapper as embedded hosts with Rune's default latency. The native
+  setup and Windows handover paths call `surface_config_scoped` directly.
+  Upstream [#4666](https://github.com/anomalyco/rune/pull/4666)
   (`186a1b87`) adds a second Windows handover setup, a plain HWND swap chain
   for WARP (`prepare_warp_hwnd`); it configures the same native window, so it
   also calls `surface_config_scoped` with `top_level = true`. Rune-owned
