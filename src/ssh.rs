@@ -796,12 +796,10 @@ async fn resolve_with(
     ssh: &std::ffi::OsStr,
     agent: Option<&Path>,
 ) -> Result<String> {
-    if target.socket.is_none()
-        && let Some(path) = status(target, ssh, agent).await?
-    {
-        return Ok(path);
-    }
-    let (stdout, stderr) = lookup(target, ssh, agent).await?;
+    let (stdout, stderr) = match lookup(target, ssh, agent).await? {
+        Lookup::Socket(path) => return Ok(path),
+        Lookup::Shell(stdout, stderr) => (stdout, stderr),
+    };
     enum Answer {
         Sock(String),
         None(String),
@@ -852,11 +850,19 @@ async fn status(
     Ok(socket_from_status(&String::from_utf8_lossy(&output.stdout)))
 }
 
-async fn lookup(
-    target: &Target,
-    ssh: &std::ffi::OsStr,
-    agent: Option<&Path>,
-) -> Result<(String, String)> {
+enum Lookup {
+    Socket(String),
+    Shell(String, String),
+}
+
+/// First contact and the strict recheck after confirming a host key must work on
+/// the same machines. A successful login need not have a server running yet.
+async fn lookup(target: &Target, ssh: &std::ffi::OsStr, agent: Option<&Path>) -> Result<Lookup> {
+    if target.socket.is_none()
+        && let Some(path) = status(target, ssh, agent).await?
+    {
+        return Ok(Lookup::Socket(path));
+    }
     let script = match &target.socket {
         Some(socket) => check_script(socket),
         None => RESOLVE.to_owned(),
@@ -865,7 +871,7 @@ async fn lookup(
     if !output.status.success() {
         return Err(failure(target, &output));
     }
-    Ok((
+    Ok(Lookup::Shell(
         String::from_utf8_lossy(&output.stdout).into_owned(),
         String::from_utf8_lossy(&output.stderr).into_owned(),
     ))
