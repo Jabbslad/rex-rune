@@ -2,17 +2,29 @@
 
 ## Unreleased
 
+## 0.20.0 - 2026-12-12
+
+A slimmer toolbar and simpler pane headers leave more room for terminals. Activity keeps your selection when you regroup tabs, and Settings keeps the page in view while you choose a font or theme.
+
+If you ran `install.sh` while an older client was open, quit and reopen Rex Rune to use 0.20.0. Your server sessions keep running.
+
 ### Changed
 
-- **Rune `b3adba15`** advances the toolkit by 81 commits from `541435f0`. Rune can skip unchanged desktop frames, redraw smaller regions around effects and release stale GPU caches during use ([#6472](https://github.com/anomalyco/rune/pull/6472), [#6502](https://github.com/anomalyco/rune/pull/6502), [#6514](https://github.com/anomalyco/rune/pull/6514), [#6594](https://github.com/anomalyco/rune/pull/6594)). On macOS it flushes the first frame sooner and hides windows before the app's final quit callback ([#6579](https://github.com/anomalyco/rune/pull/6579), [#6596](https://github.com/anomalyco/rune/pull/6596)). Rex keeps its five Rune patches and the [#271](https://github.com/shuv1337/rex-rune/issues/271) fix for scrolled-in AT-SPI rows.
+- **Rune `b3adba15`** advances the toolkit by 81 commits from `541435f0`. Rune can skip unchanged desktop frames, redraw smaller regions around effects and release stale GPU caches during use ([#6472](https://github.com/anomalyco/rune/pull/6472), [#6502](https://github.com/anomalyco/rune/pull/6502), [#6514](https://github.com/anomalyco/rune/pull/6514), [#6594](https://github.com/anomalyco/rune/pull/6594)). On macOS it flushes the first frame sooner and hides windows before the app's final quit callback ([#6579](https://github.com/anomalyco/rune/pull/6579), [#6596](https://github.com/anomalyco/rune/pull/6596)). Rex keeps its five Rune patches and the [#271](https://github.com/shuv1337/rex-rune/issues/271) fix for scrolled-in AT-SPI rows ([#351](https://github.com/shuv1337/rex-rune/pull/351)).
 - A slimmer toolbar puts the session and host on one line and leaves more room for terminals. A lone tab in the macOS title row now has the same menus and gestures as other tabs.
-- Experimental multi-server workspaces show tabs in each slot and keep pinned tabs in the toolbar. Use **⋯** to split panes, swap slots or switch sessions. Tiled panes sit flush inside slots, with one outline showing keyboard focus.
+- Experimental multi-server workspaces show tabs in each slot and keep pinned tabs in the toolbar. Use **⋯** to split panes, swap slots or switch sessions. Tiled panes sit flush inside slots, with one outline showing keyboard focus ([#355](https://github.com/shuv1337/rex-rune/pull/355)).
 - Pane buttons stay visible on the focused pane. Hover another header or use **Reveal pane headers** for all controls. In wide workspace slots a lone pane shares the slot header. **Close pane** ends the pane and **Close slot** leaves it running.
-- Double-click a pane divider to split the space equally or click **Zoomed** to restore the other panes. Floating panes keep a visible edge in Compact, and narrow toolbars show the copy selection mode and pending keys.
+- Double-click a pane divider to split the space equally or click **Zoomed** to restore the other panes. Floating panes keep a visible edge in Compact, and narrow toolbars show the copy selection mode and pending keys ([#359](https://github.com/shuv1337/rex-rune/pull/359)).
+- The sidebar aligns sessions, tabs and host status. In Activity, switch between **By priority** and **By session** without losing the tab you selected with the keyboard ([#360](https://github.com/shuv1337/rex-rune/pull/360)).
+- Settings stays visible behind pickers and dialogs. Narrow windows give controls more room, and resizing a font picker or a script’s list of choices keeps the keyboard selection visible ([#361](https://github.com/shuv1337/rex-rune/pull/361)).
 
 ### Fixed
 
-- If `install.sh` upgrades Rex Rune while it is running, Settings → Updates now shows the installed version and offers **Restart to finish**. Clicking **Update now** after that upgrade also offers a restart without downloading the release again ([#363](https://github.com/shuv1337/rex-rune/issues/363)).
+- Starting with 0.20.0, a running client detects when `install.sh` has installed a newer version. Settings → Updates shows the verified version and offers **Restart to finish**. Clicking **Update now** after that upgrade also offers a restart without downloading the release again ([#363](https://github.com/shuv1337/rex-rune/issues/363), [#365](https://github.com/shuv1337/rex-rune/pull/365)).
+
+### Documentation
+
+- The release guide now describes the GitHub environment’s tag restrictions and clarifies that publication has no required reviewer ([#356](https://github.com/shuv1337/rex-rune/pull/356)).
 
 ## 0.19.0 - 2026-12-12
 
