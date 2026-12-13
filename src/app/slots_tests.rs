@@ -3636,10 +3636,10 @@ fn window_focus_loss_closes_every_context_menu_and_no_other_panel() {
     }
 }
 
-/// #357: a slot's selected tab follows a title or a status word that moves it, in that slot
-/// only, and not once the person has scrolled it out of sight.
+/// #357: a slot's selected tab follows a title that moves it, in that slot only, and not
+/// once the person has scrolled it out of sight: then a title and a mute mark move nothing.
 #[test]
-fn a_slot_rail_scrolled_away_by_hand_stays_put_through_title_and_word_changes() {
+fn a_slot_rail_scrolled_away_by_hand_stays_put_through_title_and_mute_changes() {
     let (mut ws, _rx) = two_hosts(true, (1280., 720.));
     for index in 0..2 {
         ws.hosts[index].model.views.insert(
@@ -3715,4 +3715,113 @@ fn a_slot_rail_scrolled_away_by_hand_stays_put_through_title_and_word_changes() 
     settle(&mut rt);
     assert!(shown(&rt), "its own longer title");
     assert_eq!(offset(&rt, 1), sibling);
+}
+
+/// #357: a title that shrinks lets the rail's scroll end move in under the selected tab,
+/// which stays where it is on screen. The rail must still know where the tab is in it when
+/// the title grows again.
+#[test]
+fn a_slot_rail_follows_a_title_that_grows_shrinks_and_grows_again() {
+    let (mut ws, _rx) = two_hosts(true, (1280., 720.));
+    for index in 0..2 {
+        ws.hosts[index].model.views.insert(
+            format!("s{index}"),
+            super::workspaces_tests::view_of(
+                &[
+                    "w", "second", "third", "fourth", "fifth", "sixth", "seventh", "last",
+                ],
+                index,
+            ),
+        );
+    }
+    let mut rt = polled_runtime_at(ws, (1280., 720.));
+    let settle = |rt: &mut Runtime<Workspace>| {
+        for _ in 0..15 {
+            frames(rt);
+        }
+    };
+    rt.update(|s, tx| {
+        s.split_workspace(SplitAxis::Horizontal, tx);
+        s.choose_slot(SlotId(0), visit(s, 0, "s0", Some("last")), tx);
+    });
+    settle(&mut rt);
+    let sibling = rt.state.slots.get(SlotId(1)).unwrap().rail.pos.get();
+    let short = rt.state.hosts[0].model.views["s0"].windows[1].label.clone();
+    for (step, title) in [
+        Some("Building example project".to_owned()),
+        short.clone(),
+        Some("Building example project".to_owned()),
+        short,
+        Some("A far longer title than the one before it".to_owned()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        rt.update(|s, _| {
+            let view = s.hosts[0].model.views.get_mut("s0").unwrap();
+            view.windows[1].label = title.clone();
+        });
+        settle(&mut rt);
+        let [start, _, room, _] = rect(&rt, "slot-tabs:0");
+        let [x, _, w, _] = rect(&rt, "slot-tab:0:last");
+        assert!(
+            x >= start - 1. && x + w <= start + room + 1.,
+            "step {step}, after {title:?}: tab {x} + {w}, rail {start} + {room}"
+        );
+    }
+    assert_eq!(
+        rt.state.slots.get(SlotId(1)).unwrap().rail.pos.get(),
+        sibling
+    );
+}
+
+/// #371: closing a menu because the window lost focus moves no keyboard focus of its own.
+/// The Workspaces menu, opened from its toolbar button, takes the keyboard from the find bar
+/// when it opens; it ends up in the terminal either way the menu closes.
+#[test]
+fn the_workspaces_menu_leaves_the_keyboard_where_escape_does_after_focus_loss() {
+    let outcome = |by_escape: bool| {
+        let (mut rt, rx) = fixture_at(true, (1024., 700.));
+        rt.window_focus(true);
+        frames(&mut rt);
+        ctrl_shift(&mut rt, 'f');
+        let field = focused(&rt).expect("the find field");
+        assert!(field.contains("search-field:block:shared"));
+        click(&mut rt, "workspace-split");
+        frames(&mut rt);
+        assert!(matches!(
+            rt.state.panel.as_ref().map(|p| &p.kind),
+            Some(PanelKind::WorkspaceSplitMenu)
+        ));
+        let menu = focused(&rt).expect("the menu has the keyboard");
+        assert!(menu.ends_with("menu-surface"), "{menu}");
+        if by_escape {
+            press(&mut rt, Key::Escape);
+        } else {
+            switch_apps(&mut rt);
+        }
+        assert!(rt.state.panel.is_none());
+        let owner = focused(&rt);
+        for r in &rx {
+            r.try_iter().count();
+        }
+        press(&mut rt, Key::Text("x".into()));
+        let typed: Vec<_> = sent_keys(&rx[0])
+            .into_iter()
+            .map(|key| (key["key"].clone(), key["action"].clone()))
+            .collect();
+        let find: Vec<_> = rt
+            .state
+            .terminals
+            .values()
+            .filter_map(|t| t.search.as_ref().map(|field| field.text.clone()))
+            .collect();
+        (owner, typed, find)
+    };
+    let (escape, focus_loss) = (outcome(true), outcome(false));
+    assert_eq!(focus_loss, escape);
+    let (owner, typed, find) = focus_loss;
+    assert_eq!(owner, None, "the terminal has the keyboard");
+    assert_eq!(typed.len(), 1, "{typed:?}");
+    assert_eq!(find, [""], "the find bar stays open and took nothing");
 }

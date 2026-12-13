@@ -659,20 +659,52 @@ impl Panel {
     }
 
     /// Temporary menus and their submenus share a layout and close on window focus loss.
+    /// Every kind is named, so a new one has to be put on one side or the other.
     pub fn is_context_menu(&self) -> bool {
-        matches!(
-            self.kind,
+        match self.kind {
             PanelKind::Pane
-                | PanelKind::Layer
-                | PanelKind::Session
-                | PanelKind::Host(_)
-                | PanelKind::Window
-                | PanelKind::Pinned(_)
-                | PanelKind::SlotMenu(_)
-                | PanelKind::WorkspaceSplitMenu
-                | PanelKind::WorkspaceRow(_)
-                | PanelKind::AddToWorkspace(_)
-        )
+            | PanelKind::Layer
+            | PanelKind::Session
+            | PanelKind::Host(_)
+            | PanelKind::Window
+            | PanelKind::Pinned(_)
+            | PanelKind::SlotMenu(_)
+            | PanelKind::WorkspaceSplitMenu
+            | PanelKind::WorkspaceRow(_)
+            | PanelKind::AddToWorkspace(_) => true,
+            PanelKind::Picker(_)
+            | PanelKind::SlotTarget(_)
+            | PanelKind::DeleteWorkspace(_)
+            | PanelKind::Activity
+            | PanelKind::Terminals
+            | PanelKind::Ports(_)
+            | PanelKind::ProgramResume(_)
+            | PanelKind::Hosts(_)
+            | PanelKind::HostFilter
+            | PanelKind::SwitchHost
+            | PanelKind::MovePane
+            | PanelKind::Form(_)
+            | PanelKind::Settings
+            | PanelKind::Themes
+            | PanelKind::Fonts(_)
+            | PanelKind::Chromes(_)
+            | PanelKind::SshAgents
+            | PanelKind::Choice(_)
+            | PanelKind::Discover
+            | PanelKind::RemoveHost(_)
+            | PanelKind::Confirm { .. }
+            | PanelKind::StartSsh { .. }
+            | PanelKind::InstallSsh { .. }
+            | PanelKind::HostKey { .. }
+            | PanelKind::ShortcutMenu
+            | PanelKind::ResetShortcuts
+            | PanelKind::AgentChange { .. }
+            | PanelKind::Download(_)
+            | PanelKind::PairDevice(_)
+            | PanelKind::Prompt(_)
+            | PanelKind::Directory(_)
+            | PanelKind::Downloads => false,
+        }
     }
 
     pub fn is_list(&self) -> bool {
