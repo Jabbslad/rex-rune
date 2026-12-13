@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- Rex Rune can now connect to SSH gateways that accept Rex commands but have no shell. It asks Rex for the socket without starting a server and can keep the connection open without running a remote command. Thanks to [@bilby91](https://github.com/bilby91) for the fix ([#364](https://github.com/shuv1337/rex-rune/issues/364)).
+
 ## 0.20.0 - 2026-12-12
 
 A slimmer toolbar and simpler pane headers leave more room for terminals. Activity keeps your selection when you regroup tabs, and Settings keeps the page in view while you choose a font or theme.
