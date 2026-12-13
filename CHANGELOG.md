@@ -10,6 +10,10 @@
 - Pane buttons stay visible on the focused pane. Hover another header or use **Reveal pane headers** for all controls. In wide workspace slots a lone pane shares the slot header. **Close pane** ends the pane and **Close slot** leaves it running.
 - Double-click a pane divider to split the space equally or click **Zoomed** to restore the other panes. Floating panes keep a visible edge in Compact, and narrow toolbars show the copy selection mode and pending keys.
 
+### Fixed
+
+- If `install.sh` upgrades Rex Rune while it is running, Settings → Updates now shows the installed version and offers **Restart to finish**. Clicking **Update now** after that upgrade also offers a restart without downloading the release again ([#363](https://github.com/shuv1337/rex-rune/issues/363)).
+
 ## 0.19.0 - 2026-12-12
 
 Group tabs by state and find terminals across connected machines, including unnamed tabs (#276, #342, #343, #347). Switch back to a session already open on another host without the 150 ms pause (#345, #349). You can also turn on terminal ligatures at zero character spacing (#328, #335) and hide toolbar buttons to make room for tabs (#323, #332). With toolbar buttons hidden, the experimental Split workspace button keeps its divider beside right-side window buttons (#333, #334). This release keeps CJK and fallback glyphs centred at non-zero Character spacing (#337, #344), marks the host filter in Commands with a chevron (#348), and advances Rune from `9917f7d5` to `541435f0` (#331, #336, #346).
