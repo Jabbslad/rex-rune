@@ -62,7 +62,7 @@ rexrs = { git = "https://github.com/a10y/rexrs", rev = "780be3f9f0455c758273e571
 # Rune is pre-1.0 and pinned to a `dev` revision.
 # No Hunspell or Rune default fonts. Rex supplies its own fonts, so rune-text
 # does not need sibling assets that are absent from Nix's flat Cargo vendor tree.
-# Defaults are off, so `x11` (a default upstream) is named to keep X11 windows.
+# Name X11, native raster formats and ICC explicitly with defaults off (Rune #6792).
 # `wayland-csd-frame` (a default upstream since Rune #4144) stays off: Rex draws its own
 # borderless frame on Linux, so Rune's Adwaita client-side frame is never shown.
 rune = { git = "https://github.com/anomalyco/rune.git", rev = "1830f3f958d66299003e84ed949bb06d38b0deed", default-features = false, features = ["accessibility", "bmp", "dbus", "gif", "icc", "ico", "jpeg", "metal-backend", "png", "svg", "tooling", "webp", "x11"], optional = true }

@@ -609,10 +609,12 @@ impl RuntimeCore {
         if base_len > end_len || end_len != self.instances.len() {
             return IdleBuildSkip::Rebuild;
         }
-        let prev_images = self.images.copies;
+        // Rex: copies is debug-only at 1830f3f9. Tooltip uploads also advance
+        // dirty_epoch in release builds. Drop this workaround with Rune #6836.
+        let prev_images = self.images.dirty_epoch();
         self.instances.truncate(base_len);
         self.update_help();
-        if self.images.copies != prev_images {
+        if self.images.dirty_epoch() != prev_images {
             self.images.end_frame();
         }
         if self.track_marks {

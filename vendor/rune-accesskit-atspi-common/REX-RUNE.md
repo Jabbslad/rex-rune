@@ -17,9 +17,8 @@ Rows a scroll brings into view reach AT-SPI
 AccessKit's `common_filter` leaves out a child of a node that clips its
 children when the child's bounding box lies outside the node's, except for
 the one next to a visible sibling. Rune sends a scroll view's rows in the
-view's content space and moves only the view's own transform and bounds when
-it scrolls, so a scroll changes which rows the filter keeps without changing
-any row. AccessKit re-filters only the nodes an update changed
+view's content space. Moving the viewport can change which rows the filter
+keeps without changing those rows themselves. AccessKit re-filters only the nodes an update changed
 (`node_updated`), so the rows a scroll brought into view were never
 registered on D-Bus and never announced (`CacheEvent::Added`): AT-SPI
 clients listed them as children but could not read them, until something

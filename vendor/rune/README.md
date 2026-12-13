@@ -113,10 +113,10 @@ and `fast_exit_hide_after_last` opt-in unused. Rune still hides windows before
 
 At `1830f3f9`, [#6726](https://github.com/anomalyco/rune/pull/6726)
 guards foreign Wayland objects when the display dies and changes event-loop
-teardown order. Rex keeps its existing fast exit and restart path. Headless
-captures can now use the CPU painter on software-GL-only hosts
-([#6810](https://github.com/anomalyco/rune/pull/6810)). Check the adapter
-when comparing GPU captures. The D-Bus probe retry in
+teardown order. Rex keeps its existing fast exit and restart path. The headless
+CLI (`--snap`) can fall back to CPU painting on software-GL-only hosts
+([#6810](https://github.com/anomalyco/rune/pull/6810)). Rex's
+`REX_TEST_SNAP_DIR` tests still use the GPU camera path. The D-Bus probe retry in
 [#6791](https://github.com/anomalyco/rune/pull/6791) belongs to `rune-notify`.
 Rex uses its own notification worker and does not link that crate.
 
@@ -136,46 +136,47 @@ button layout, and an earlier test in the set starts the settings portal
 listener, which stores the desktop's own layout. Unsetting the variable is not
 enough, since zbus then finds the bus under `/run/user/<uid>/bus`.
 
-At `b3adba15` all 145 selected tests passed with `--profile test-quick` and
-`RUST_MIN_STACK=16777216`. With that profile's default test-thread stack,
-`tooling::window_tests::headless_chrome_overlay_follows_dynamic_titlebar_changes`
-overflowed on both unpatched and patched Rune on x86_64 Linux. All seven
-unpatched `cold_tests` passed. In
-`el::tx::cold_tests::default_tx_is_small_and_boxes_nothing`, `Tx` measured
-384 bytes both ways, below the 400-byte ceiling. Another 89 tests passed
-covering glyphs, blur, partial redraw, retained textures, scroll copies,
-macOS launch policy and quit order. The patched crate also checks for
-`wasm32-unknown-unknown` with and without default features.
+At `1830f3f9`, 197 selected tests passed on x86_64 Linux with
+`--profile test-quick` and `RUST_MIN_STACK=16777216`. The run includes the
+400-byte `Tx` size guard, the mixed-script baseline test, dead Wayland display
+teardown, headless CPU captures, embedded frames and explicit frame latency.
+To reproduce it, add `mark_display_dead headless_cpu event_loop_tests
+frame_latency embed_frame` to the filters above. Keep the larger stack for
+the headless titlebar tests. Run in Rune's workspace because the standalone
+manifest has no registry patches for dependencies such as `parley_engine`.
 
-`runtime::tests::row_baseline::system_text_scale_and_mixed_scripts_stay_baseline_aligned_and_secure_omits_tree_baseline`
-(upstream [#4621](https://github.com/anomalyco/rune/pull/4621), picked up by
-the `text_scale` filter), which failed on unpatched `9917f7d5` by comparing
-Latin and CJK baselines in the machine's installed fonts, also passes at
-`b3adba15`. Checking these tests needs an upstream checkout with the patches
-applied: alone, `vendor/rune/crates/rune/Cargo.toml` has no `[patch]` table and
-cannot resolve `parley_engine`. With the bus in reach on a desktop holding a
-Close-only layout, one of these tests passed alone but failed in the set, even
-with one test thread, so keep the bus out.
+For the broader `a11y::` filter, both pristine and patched `1830f3f9`
+produced 362 passes, 13 failures and one ignored test with one test thread.
+The same 13 tests failed at the same source locations, including the assertion
+that scrolling updates only the viewport. In Rex's private X11 test,
+AT-SPI could read the Server settings after scrolling. The separate
+adapter regression results below use the five #271 fixtures.
 
-Rex's [#271](https://github.com/shuv1337/rex-rune/issues/271) (rows a scroll
-brings into view stay missing from the accessibility tree) was not in this
-crate. A scrolled-only turn in `a11y_update` (`src/a11y/tree.rs`) goes to
-`scroll::scrolled`, which sends the scroll viewport's new transform and bounds
-and leaves its rows alone, as it should: rows are in the viewport's content
-space, so a scroll never changes one (a full walk sends the same rows, which
-is why a later commit, focus change or resize never helped). Rows under an
-`El::a11y_clip` viewport are not affected either: their clip is in the stamp's
-`clip_geometry`, so a scroll under one takes the full walk. The rows went
-missing in AccessKit's AT-SPI adapter, which re-filters only the nodes an
-update changed, while `common_filter` keeps a clipping node's child only when
-it is inside (or next to a visible sibling inside) the node's bounding box:
-rows a scroll brought in were listed as children but never registered on
-D-Bus. Rune's adapter at `1830f3f9` is unchanged from `b3adba15`. All five
-regressions still fail against upstream with only the test hunks and the
+Rex's [#271](https://github.com/shuv1337/rex-rune/issues/271) concerns
+rows that scroll into view but remain unreadable through AT-SPI. A viewport
+transform can change which rows are visible without changing every row's
+bounds in content space. AccessKit's AT-SPI adapter only re-filters changed
+nodes, so newly visible rows could appear in a child list without ever
+being registered on D-Bus. Rune’s adapter at `1830f3f9` is unchanged from
+`b3adba15`. All five regressions still fail against upstream with only the
+test hunks and the
 `collect::<Vec<_>>()` annotation needed by the upstream spelling test.
 Rex carries the same fix.
 
+The patched Rune crate also checks for `wasm32-unknown-unknown` with and
+without default features.
+
 ## Local patches
+
+- **Tooltip image uploads in release builds (temporary):** at `1830f3f9`,
+  [#6818](https://github.com/anomalyco/rune/pull/6818) reads the debug-only
+  `ImageAtlas::copies` counter during idle tooltip fades. Optimized builds
+  fail with E0609 ([#6829](https://github.com/anomalyco/rune/issues/6829)).
+  In `src/runtime/frame/idle_paint.rs`, compare `dirty_epoch()` around
+  `update_help()` so image writes still trigger `end_frame()`. The atlas
+  marks the page dirty on each upload. Remove this change once the pin
+  includes [#6836](https://github.com/anomalyco/rune/pull/6836), which makes
+  the counter available in release builds.
 
 - **Newly scrolled-in rows on AT-SPI (#271), outside this crate:** this
   crate is unchanged for it; the fix is in
