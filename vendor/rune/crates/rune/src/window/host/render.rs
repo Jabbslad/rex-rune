@@ -19,7 +19,7 @@ static FIRST_ENCODED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 pub(super) struct PreparedWindowFrame {
     pub(super) frame: wgpu::SurfaceTexture,
     pub(super) view: wgpu::TextureView,
-    pub(super) encoder: wgpu::CommandEncoder,
+    pub(super) encoder: rune_render::draw::TrackedEncoder,
     pub(super) target_format: wgpu::TextureFormat,
     pub(super) size: (u32, u32),
     pub(super) part: Option<damage::RectList<[i32; 4]>>,
@@ -332,7 +332,7 @@ pub(super) fn prepare_window_render(
     if pose_only {
         l.damage.reset();
         profile.mark_uploaded();
-        let encoder = create_frame_encoder(gpu);
+        let encoder = renderer.core.track_command_encoder(create_frame_encoder(gpu));
         profile.set_whole_why("retained pose");
         return RenderPrep::Ready(PreparedWindowFrame {
             frame: drawable,
@@ -351,7 +351,7 @@ pub(super) fn prepare_window_render(
     }
     // Pending image atlas writes: in-place slot updates route to partial damage; full-page uploads draw whole.
     let dirty_images = host.app.rt().images.dirty_images();
-    {
+    let upload_paint = {
         let rt = host.app.rt_mut();
         #[cfg(all(target_os = "windows", feature = "media"))]
         let (fixed_alpha, mut layers_again) = (host.options.transparent, false);
@@ -383,14 +383,13 @@ pub(super) fn prepare_window_render(
         #[cfg(not(all(target_os = "windows", feature = "media")))]
         let _ = info;
         // The paint the instances come from, and on a loop-only frame the only ones it changed.
-        renderer.next_instances_with_prefix(
-            rt.paint_count(),
-            looped.cloned(),
-            rt.upload_prefix_proof(looped.is_some()),
-            &rt.instances,
-        );
-    }
-    let encoder = create_frame_encoder(gpu);
+        let proof = rt.upload_prefix_proof(looped.is_some());
+        let upload_paint = rt.upload_baseline_paint(looped.is_some());
+        rt.note_upload_prefix_submitted(upload_paint, proof, rt.instances.len());
+        renderer.next_instances_with_prefix(upload_paint, looped.cloned(), proof, &rt.instances);
+        upload_paint
+    };
+    let encoder = renderer.core.track_command_encoder(create_frame_encoder(gpu));
     // Check retained pose arming BEFORE damage planning so an arming frame neither wastes
     // partial-damage work nor leaves stale armed damage rects behind on the renderer.
     let pose_arming = host.maybe_stage_arm_retained_pose(
@@ -402,7 +401,9 @@ pub(super) fn prepare_window_render(
     let compositor_active = is_compositor_active(host.app.as_ref());
     let (part, whole_why) = if pose_arming {
         if let Some(l) = host.win.as_mut() {
-            l.damage.reset();
+            let rt = host.app.rt();
+            let (clear, atlas, swap) = (rt.clear_color_for([size.0 as f32, size.1 as f32]), damage::GlyphAtlas::of(&rt.text.atlas), l.swap_generation());
+            let _ = l.damage.plan(None, &rt.instances, size, clear, swap, atlas, rt.fade_stops(), false);
         }
         profile.set_whole_why("retained pose arm");
         (None, Some("retained pose arm"))
@@ -473,7 +474,7 @@ pub(super) fn prepare_window_render(
                 match renderer.core.arm_loop_inline_damage(
                     &gpu.device,
                     &gpu.queue,
-                    rt.paint_count(),
+                    upload_paint,
                     &rt.instances,
                     p,
                     rt.clear_color_for([size.0 as f32, size.1 as f32]),
@@ -551,7 +552,7 @@ pub(super) fn prepare_window_render(
                             &rt.instances,
                             blit,
                             &draw,
-                            rt.clear_color(),
+                            rt.clear_color_for([size.0 as f32, size.1 as f32]),
                             size,
                             l.config.format,
                             copy_dst,
@@ -593,7 +594,7 @@ pub(super) fn prepare_window_render(
         let has_shadow = !invalidated
             && renderer
                 .core
-                .held_instances(rt.paint_count(), rt.instances.len())
+                .held_instances(upload_paint, rt.instances.len())
                 .is_some();
         if has_shadow {
             let clear = rt.clear_color_for([size.0 as f32, size.1 as f32]);
@@ -603,7 +604,7 @@ pub(super) fn prepare_window_render(
                 clear,
                 renderer.fade_stops(),
                 renderer.srgb_blend(),
-                rt.paint_count(),
+                upload_paint,
                 rt.instances.len(),
             );
         } else {

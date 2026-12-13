@@ -478,7 +478,7 @@ impl RuntimeCore {
         let (glides, curve_cfg, scale, now, track_hand) = (
             notch && self.wheel_glides(),
             self.scroll.wheel_curve(),
-            f64::from(self.env.scale * self.zoom()),
+            f64::from(self.env.scale),
             self.now_clock(),
             self.tracks_hand_scroll_hover(),
         );
@@ -591,6 +591,20 @@ impl RuntimeCore {
                 && let Some(st) = self.scroll.scrolls.get_mut(&id)
             {
                 st.x.motion = XMotion::Momentum(v);
+            }
+            if vx != 0.0
+                && let Some(bridge) = self.paint.present.as_deref_mut()
+                && bridge
+                    .pose_state()
+                    .armed_or_pending()
+                    .is_some_and(|armed| armed.root_node != id)
+            {
+                bridge.clear_lazy_pose_arm();
+                let _ = bridge.invalidate_pose(
+                    crate::present::PoseRejectReason::ScrollChainHandoff,
+                    None,
+                    rune_motion::Vec2::ZERO,
+                );
             }
             if vx != 0.0 && self.tracks_hand_scroll_hover() {
                 let now = self.now_clock();

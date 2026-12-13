@@ -240,6 +240,8 @@ tx_cold_fields! {
             recover_panic: bool,
             /// `Tx::release_damage_copy`: drops the retained full-window partial-damage texture.
             release_damage_copy: bool,
+            /// `Tx::request_cold_trim`: runs one post-frame cold-cache trim after closing a heavy view.
+            cold_trim: bool,
             /// `Tx::register_remote_notifications`: calls `UIApplication.registerForRemoteNotifications` on iOS.
             register_remote_notifications: bool,
         }
@@ -336,6 +338,7 @@ tx_cold_fields! {
             copy: Option<crate::ClipboardWrite>,
             copy_image_callback: Option<CopyImageCallback>,
             shell: Option<Shell>,
+            quit_consent: Option<crate::quit::QuitConsentTx>,
             minimize_order: Option<std::num::NonZeroU64>,
             /// `Tx::set_script_fallbacks`: full replacement of the per-script fallback map.
             script_fallbacks: Option<crate::text::ScriptFallbackMap>,
@@ -404,6 +407,7 @@ impl TxCold {
             copy,
             copy_image_callback,
             shell,
+            quit_consent,
             minimize_order,
             script_fallbacks,
             script_fallback_updates,
@@ -446,6 +450,12 @@ impl TxCold {
             self.copy_image_callback = copy_image_callback;
         }
         self.shell = self.shell.max(shell);
+        if let Some(next) = quit_consent {
+            self.quit_consent = Some(match self.quit_consent {
+                Some(prev) => prev.merge(next),
+                None => next,
+            });
+        }
         self.minimize_order = self.minimize_order.max(minimize_order);
         if script_fallbacks.is_some() {
             self.script_fallbacks = script_fallbacks;

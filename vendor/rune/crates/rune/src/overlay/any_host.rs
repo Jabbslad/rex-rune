@@ -253,11 +253,22 @@ impl AnyHost for OverlayHost {
             if core.panel.as_ref().is_some_and(|p| p.is_key() != *focused) { return; }
             app.window_focus(*focused);
             if !*focused {
+                core.mods &= winit::keyboard::ModifiersState::CAPS_LOCK
+                    | winit::keyboard::ModifiersState::NUM_LOCK
+                    | winit::keyboard::ModifiersState::SCROLL_LOCK;
                 core.control_click = false;
+                let rt = app.rt_mut();
+                let next_ext = rt
+                    .key_modifier_state()
+                    .with_alt_graph(false)
+                    .with_hyper(false)
+                    .with_xkb_meta(false);
+                rt.set_key_modifier_state(next_ext);
                 if core.options.keys.takes_keys()
                     && let Some(window) = core.live_window().cloned()
                 {
                     crate::platform::ime::cancel(&window);
+                    crate::platform::ime::sync_cursor_area(&window, None);
                     window.set_ime_allowed(false);
                     core.ime.clear();
                 }
@@ -442,7 +453,7 @@ impl AnyHost for OverlayHost {
                 if size != core.at.size {
                     core.resized(app, _event_loop);
                 } else if let Some(panel) = &core.panel {
-                    panel.place_sized(core.at, &core.options, core.sizing.mode);
+                    panel.place_sized(core.at, &core.options, core.sizing.mode, core.pointer_edge);
                 }
                 core.sync_live_origin(app.rt_mut());
             } else if core.position_owner.is_managed()
@@ -452,7 +463,7 @@ impl AnyHost for OverlayHost {
                 if !origin_moved
                     && let Some(panel) = &core.panel
                 {
-                    panel.place_follow(core.at, &core.options, core.sizing.mode);
+                    panel.place_follow(core.at, &core.options, core.sizing.mode, core.pointer_edge);
                 }
                 core.sync_live_origin(app.rt_mut());
             } else if origin_moved {

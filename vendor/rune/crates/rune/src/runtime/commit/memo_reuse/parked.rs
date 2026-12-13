@@ -19,25 +19,32 @@ pub(in crate::runtime) use snapshot::stage_unmounted_for_park;
 pub(super) use splice::{try_splice_parked_memo, try_splice_parked_sibling_range};
 
 /// Maximum number of parked flattened subtrees retained across inactive tabs.
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
+pub(in crate::runtime) const MAX_PARKED_SUBTREES: usize = 1_024;
+#[cfg(any(target_arch = "wasm32", target_os = "ios", target_os = "android"))]
 pub(in crate::runtime) const MAX_PARKED_SUBTREES: usize = 16;
 
 /// Upper bound on total nodes held across all parked flattened subtrees.
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
+pub(in crate::runtime) const MAX_PARKED_NODES: usize = 65_536;
+#[cfg(any(target_arch = "wasm32", target_os = "ios", target_os = "android"))]
 pub(in crate::runtime) const MAX_PARKED_NODES: usize = 16_384;
 
 /// Upper bound on approximate Rust-heap backing bytes held across all parked flattened subtrees.
+/// Paired with `MemoCache`'s `16 MiB` `COLD_MAX_BYTES` on native desktop (`4 MiB` combined on
+/// mobile/web).
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
-pub(in crate::runtime) const MAX_PARKED_BYTES: usize = 8 << 20;
+pub(in crate::runtime) const MAX_PARKED_BYTES: usize = 12 << 20;
 #[cfg(any(target_arch = "wasm32", target_os = "ios", target_os = "android"))]
 pub(in crate::runtime) const MAX_PARKED_BYTES: usize = 2 << 20;
 
-/// Minimum subtree node count worth parking (tiny subtrees are cheaper to flatten directly).
-pub(in crate::runtime) const MIN_PARK_LEN: usize = 16;
+/// Minimum subtree node count worth parking (allows compact 4–9 node code/diff row memos to park).
+pub(in crate::runtime) const MIN_PARK_LEN: usize = 4;
 
 /// Sentinel Taffy slot written into parked nodes while detached from `CommitState::layout`.
 pub(in crate::runtime) const PARKED_TAFFY_SENTINEL: SlotId = SlotId(u32::MAX);
 
 /// Clock stamp of a parked flattened subtree for native `TrimUnused` age expiry.
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum ParkedAt {
     /// Parked during `apply` before stamping with `RuntimeCore::memo_cold_clock()`.
@@ -49,7 +56,6 @@ enum ParkedAt {
     Unstamped,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl ParkedAt {
     #[inline]
     fn from_clock(now_s: f64) -> Self {
@@ -112,7 +118,6 @@ pub(crate) struct ParkedFlatSubtree {
     hover_withins: Box<[(u32, (Anim, Anim))]>,
     nested_flats: Box<[NestedFlat]>,
     estimated_bytes: usize,
-    #[cfg(not(target_arch = "wasm32"))]
     parked_at: ParkedAt,
 }
 
@@ -161,24 +166,47 @@ impl ParkedSubtrees {
     }
 
     #[inline]
+    fn deck_bytes_for_cap(cap: usize) -> usize {
+        cap.saturating_mul(size_of::<ParkedFlatSubtree>())
+    }
+
+    #[inline]
+    fn projected_deck_bytes(&self, next_len: usize) -> usize {
+        let cap = self.entries.capacity();
+        let next_cap = if next_len <= cap {
+            cap
+        } else if cap == 0 {
+            next_len.max(7)
+        } else {
+            cap.saturating_mul(2).max(next_len)
+        };
+        Self::deck_bytes_for_cap(next_cap)
+    }
+
+    #[inline]
+    pub(crate) fn accounted_bytes(&self) -> usize {
+        self.total_bytes
+            .saturating_add(Self::deck_bytes_for_cap(self.entries.capacity()))
+    }
+
+    #[inline]
     fn sync_lease(&mut self) {
         if procwatch::gauges_enabled() {
-            let deck_bytes = self
-                .entries
-                .capacity()
-                .saturating_mul(size_of::<ParkedFlatSubtree>());
-            self.lease.set(self.total_bytes.saturating_add(deck_bytes));
+            self.lease.set(self.accounted_bytes());
         } else if self.lease.bytes() != 0 {
             self.lease.set(0);
         }
     }
 
     /// Inserts `entry` at the back of the LRU deck, evicting oldest entries to enforce
-    /// `MAX_PARKED_SUBTREES`, `MAX_PARKED_NODES`, and `MAX_PARKED_BYTES`.
+    /// `MAX_PARKED_SUBTREES`, `MAX_PARKED_NODES`, and `MAX_PARKED_BYTES` (including deque
+    /// backing capacity so `lease_bytes()` never exceeds `MAX_PARKED_BYTES`).
     pub(super) fn park(&mut self, entry: ParkedFlatSubtree) {
         let len = entry.nodes.len();
         let max_bytes = self.byte_budget();
-        if !(MIN_PARK_LEN..=MAX_PARKED_NODES).contains(&len) || entry.estimated_bytes > max_bytes {
+        if !(MIN_PARK_LEN..=MAX_PARKED_NODES).contains(&len)
+            || entry.estimated_bytes.saturating_add(Self::deck_bytes_for_cap(1)) > max_bytes
+        {
             return;
         }
         if let Some(pos) = self.entries.iter().position(|e| e.key == entry.key)
@@ -190,16 +218,45 @@ impl ParkedSubtrees {
         while !self.entries.is_empty()
             && (self.entries.len() >= MAX_PARKED_SUBTREES
                 || self.total_nodes.saturating_add(len) > MAX_PARKED_NODES
-                || self.total_bytes.saturating_add(entry.estimated_bytes) > max_bytes)
+                || self
+                    .total_bytes
+                    .saturating_add(entry.estimated_bytes)
+                    .saturating_add(self.projected_deck_bytes(self.entries.len() + 1))
+                    > max_bytes)
         {
             if let Some(evicted) = self.entries.pop_front() {
                 self.total_nodes = self.total_nodes.saturating_sub(evicted.nodes.len());
                 self.total_bytes = self.total_bytes.saturating_sub(evicted.estimated_bytes);
             }
         }
+        if self.entries.is_empty()
+            && entry
+                .estimated_bytes
+                .saturating_add(self.projected_deck_bytes(1))
+                > max_bytes
+        {
+            self.entries.shrink_to_fit();
+        }
         self.total_nodes = self.total_nodes.saturating_add(len);
         self.total_bytes = self.total_bytes.saturating_add(entry.estimated_bytes);
         self.entries.push_back(entry);
+        // Guard against actual `VecDeque` growth exceeding the projected capacity.
+        while self.entries.len() > 1 && self.accounted_bytes() > max_bytes {
+            if let Some(evicted) = self.entries.pop_front() {
+                self.total_nodes = self.total_nodes.saturating_sub(evicted.nodes.len());
+                self.total_bytes = self.total_bytes.saturating_sub(evicted.estimated_bytes);
+            }
+        }
+        if self.accounted_bytes() > max_bytes {
+            self.entries.shrink_to_fit();
+        }
+        if self.accounted_bytes() > max_bytes {
+            if let Some(evicted) = self.entries.pop_back() {
+                self.total_nodes = self.total_nodes.saturating_sub(evicted.nodes.len());
+                self.total_bytes = self.total_bytes.saturating_sub(evicted.estimated_bytes);
+            }
+            self.entries.shrink_to_fit();
+        }
         self.sync_lease();
     }
 
@@ -207,9 +264,6 @@ impl ParkedSubtrees {
     /// keep their original stamp. No-op on `wasm32`.
     #[inline]
     pub(super) fn stamp_pending(&mut self, now_s: f64) {
-        #[cfg(target_arch = "wasm32")]
-        let _ = now_s;
-        #[cfg(not(target_arch = "wasm32"))]
         if !self.entries.is_empty() {
             let stamp = ParkedAt::from_clock(now_s);
             for entry in &mut self.entries {
@@ -221,7 +275,6 @@ impl ParkedSubtrees {
     }
 
     /// Expires parked subtrees aged `>= max_age_s` at `now_s` and shrinks slack deck capacity.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn trim_unused(&mut self, now_s: f64, max_age_s: f64) {
         if now_s.is_finite() && !self.entries.is_empty() {
             let (mut kept_nodes, mut kept_bytes) = (0usize, 0usize);
@@ -359,8 +412,21 @@ impl ParkedSubtrees {
             .iter()
             .all(|e| e.nodes.iter().all(|n| n.taffy == PARKED_TAFFY_SENTINEL))
     }
+
+    #[cfg(test)]
+    pub(crate) fn retained_text_layout_count(&self) -> usize {
+        self.entries
+            .iter()
+            .flat_map(|e| e.nodes.iter())
+            .filter(|n| n.text_layout().is_some())
+            .count()
+    }
 }
 
 #[cfg(test)]
 #[path = "parked_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "parked_row_tests.rs"]
+mod row_tests;
