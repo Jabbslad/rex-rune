@@ -912,6 +912,33 @@ fn only_a_newer_verified_install_at_the_running_path_offers_restart() {
 }
 
 #[test]
+fn desktop_launch_without_the_custom_bin_setting_can_restart_but_never_write_there() {
+    let (_tmp, root) = temp_dir();
+    let layout = layout(&root);
+    let bin = layout.local.join("custom-bin/rex-rune");
+    fs::create_dir(bin.parent().unwrap()).unwrap();
+    fs::rename(&layout.binary, &bin).unwrap();
+    let mut receipt: InstallReceipt =
+        serde_json::from_slice(&fs::read(layout.receipt()).unwrap()).unwrap();
+    receipt.path = bin.to_string_lossy().into();
+    fs::write(layout.receipt(), serde_json::to_vec(&receipt).unwrap()).unwrap();
+    fs::remove_dir(layout.binary.parent().unwrap()).unwrap();
+
+    let deleted = bin.with_file_name("rex-rune (deleted)");
+    assert_eq!(
+        status_at(&layout, Some(&bin), "0.7.3"),
+        InstallStatus::Channel(InstallChannel::Unmanaged)
+    );
+    assert_eq!(
+        status_at(&layout, Some(&deleted), "0.7.2"),
+        InstallStatus::Restart(Installed {
+            binary: bin,
+            version: "0.7.3".into()
+        })
+    );
+}
+
+#[test]
 fn restart_requires_a_valid_version_and_the_exact_receipted_file() {
     let (_tmp, root) = temp_dir();
     let layout = layout(&root);

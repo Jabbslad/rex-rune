@@ -82,6 +82,11 @@ impl InstallLayout {
         })
     }
 
+    // Resolve a symlinked HOME/bin directory, but retain the final component.
+    fn resolved_binary(&self) -> Result<PathBuf> {
+        Ok(fs::canonicalize(self.binary.parent().unwrap())?.join("rex-rune"))
+    }
+
     fn receipt(&self) -> PathBuf {
         self.data.join("rex-rune/install.json")
     }
@@ -363,32 +368,33 @@ pub fn status(running: &str) -> InstallStatus {
     if let Some(channel) = InstallChannel::system_channel(exe.as_deref()) {
         return InstallStatus::Channel(channel);
     }
-    let Ok(layout) = managed_layout() else {
+    let Ok(layout) = InstallLayout::current() else {
         return InstallStatus::Channel(InstallChannel::Unmanaged);
     };
     status_at(&layout, exe.as_deref(), running)
 }
 
-fn managed_layout() -> Result<InstallLayout> {
-    let mut layout = InstallLayout::current()?;
-    // Resolve a symlinked HOME/bin directory, but retain the final component.
-    layout.binary = fs::canonicalize(layout.binary.parent().unwrap())?.join("rex-rune");
-    Ok(layout)
-}
-
 fn status_at(layout: &InstallLayout, exe: Option<&Path>, running: &str) -> InstallStatus {
     let unmanaged = InstallStatus::Channel(InstallChannel::Unmanaged);
     let Some(exe) = exe else { return unmanaged };
-    let current = exe == layout.binary;
-    if !current && (exe != layout.binary.with_file_name("rex-rune (deleted)") || exe.exists()) {
+    // An absolute desktop launcher can omit the install shell's XDG_BIN_HOME.
+    // Only restart may follow the running path. Writes still require the configured bin.
+    let binary = exe.with_file_name("rex-rune");
+    let current = exe == binary;
+    if !current && (exe != binary.with_file_name("rex-rune (deleted)") || exe.exists()) {
         return unmanaged;
     }
-    if !fs::symlink_metadata(&layout.binary).is_ok_and(|meta| meta.is_file())
+    let configured = layout.resolved_binary().is_ok_and(|path| path == binary);
+    if !configured && !fs::canonicalize(&layout.local).is_ok_and(|local| binary.starts_with(local))
+    {
+        return unmanaged;
+    }
+    if !fs::symlink_metadata(&binary).is_ok_and(|meta| meta.is_file())
         || !fs::symlink_metadata(layout.receipt()).is_ok_and(|meta| meta.is_file())
     {
         return unmanaged;
     }
-    let Some(receipt) = verified_install_receipt(&layout.receipt(), &layout.binary) else {
+    let Some(receipt) = verified_install_receipt(&layout.receipt(), &binary) else {
         return unmanaged;
     };
     let (Ok(installed), Ok(running)) = (
@@ -399,10 +405,10 @@ fn status_at(layout: &InstallLayout, exe: Option<&Path>, running: &str) -> Insta
     };
     if installed > running {
         InstallStatus::Restart(Installed {
-            binary: layout.binary.clone(),
+            binary,
             version: receipt.version,
         })
-    } else if current && installed == running {
+    } else if configured && current && installed == running {
         InstallStatus::Channel(InstallChannel::Tarball)
     } else {
         unmanaged
@@ -421,7 +427,8 @@ pub fn install(
         InstallStatus::Channel(InstallChannel::Tarball) => {}
         _ => bail!("the running app no longer matches a verified install.sh installation"),
     }
-    let layout = managed_layout()?;
+    let mut layout = InstallLayout::current()?;
+    layout.binary = layout.resolved_binary()?;
     ensure!(
         std::env::current_exe()? == fs::canonicalize(&layout.binary)?,
         "running binary is not the install.sh binary at {}",
