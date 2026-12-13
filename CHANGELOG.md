@@ -4,6 +4,7 @@
 
 ### Changed
 
+- Rune advances 89 commits from `1830f3f9` to `8de8c1c3`. It refreshes covered windows once a second for active screen readers ([#6957](https://github.com/anomalyco/rune/pull/6957)), positions IME candidates beside the composing text in text fields ([#6947](https://github.com/anomalyco/rune/pull/6947)) and restores smooth motion when a Mac's 120 Hz ProMotion display gets stuck at a lower frame rate ([#6852](https://github.com/anomalyco/rune/pull/6852)).
 - Rune advances 154 commits from `b3adba15` to `1830f3f9`. It handles Wayland display loss during shutdown ([#6726](https://github.com/anomalyco/rune/pull/6726)), reduces accessibility work during motion ([#6704](https://github.com/anomalyco/rune/pull/6704), [#6757](https://github.com/anomalyco/rune/pull/6757), [#6820](https://github.com/anomalyco/rune/pull/6820)) and can render headless captures on the CPU when only software OpenGL is available ([#6810](https://github.com/anomalyco/rune/pull/6810)).
 
 ### Fixed
