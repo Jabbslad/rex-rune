@@ -881,6 +881,60 @@ fn interrupted_transaction_is_recoverable_and_completed_one_is_kept() {
 }
 
 #[test]
+fn only_a_newer_verified_install_at_the_running_path_offers_restart() {
+    let (_tmp, root) = temp_dir();
+    let layout = layout(&root);
+    let deleted = layout.binary.with_file_name("rex-rune (deleted)");
+    let status = |exe: &Path, version| status_at(&layout, Some(exe), version);
+    let unmanaged = InstallStatus::Channel(InstallChannel::Unmanaged);
+    assert_eq!(
+        status(&layout.binary, "0.7.3"),
+        InstallStatus::Channel(InstallChannel::Tarball)
+    );
+    for exe in [&layout.binary, &deleted] {
+        assert_eq!(
+            status(exe, "0.7.2"),
+            InstallStatus::Restart(Installed {
+                binary: layout.binary.clone(),
+                version: "0.7.3".into()
+            })
+        );
+        assert_eq!(status(exe, "0.7.10"), unmanaged);
+    }
+    assert_eq!(status(&deleted, "0.7.3"), unmanaged);
+    assert_eq!(
+        status(&root.join("other/rex-rune (deleted)"), "0.7.2"),
+        unmanaged
+    );
+    fs::write(&layout.binary, b"custom replacement").unwrap();
+    assert_eq!(status(&deleted, "0.7.2"), unmanaged);
+    assert_eq!(status(&layout.binary, "0.7.3"), unmanaged);
+}
+
+#[test]
+fn restart_requires_a_valid_version_and_the_exact_receipted_file() {
+    let (_tmp, root) = temp_dir();
+    let layout = layout(&root);
+    let deleted = layout.binary.with_file_name("rex-rune (deleted)");
+    let status = || status_at(&layout, Some(&deleted), "0.7.2");
+    let unmanaged = InstallStatus::Channel(InstallChannel::Unmanaged);
+    let mut receipt: InstallReceipt =
+        serde_json::from_slice(&fs::read(layout.receipt()).unwrap()).unwrap();
+    receipt.version = "invalid".into();
+    fs::write(layout.receipt(), serde_json::to_vec(&receipt).unwrap()).unwrap();
+    assert_eq!(status(), unmanaged);
+    let other = root.join("other");
+    fs::copy(&layout.binary, &other).unwrap();
+    receipt.version = "0.7.3".into();
+    receipt.path = other.to_string_lossy().into();
+    fs::write(layout.receipt(), serde_json::to_vec(&receipt).unwrap()).unwrap();
+    assert_eq!(status(), unmanaged);
+    fs::remove_file(&layout.binary).unwrap();
+    std::os::unix::fs::symlink(other, &layout.binary).unwrap();
+    assert_eq!(status(), unmanaged);
+}
+
+#[test]
 fn receipt_version_hash_and_permissions_guard_installation() {
     let (_temp, temp) = temp_dir();
     let layout = layout(&temp);
@@ -1061,10 +1115,7 @@ fn assert_migrated(temp: &Path, data: &Path) {
         b"rex-linux 99.0.0\n",
         "the old name still starts it"
     );
-    assert!(verify_install_receipt(
-        &data.join("rex-rune/install.json"),
-        &new
-    ));
+    assert!(verified_install_receipt(&data.join("rex-rune/install.json"), &new).is_some());
     assert_eq!(
         fs::metadata(data.join("rex-rune/install.json"))
             .unwrap()

@@ -14,7 +14,8 @@ fn updater_check_and_install_are_mutually_exclusive() {
     ws.updates.installation = Installation::Working("Downloading…".into());
     ws.check_updates_now();
     assert!(!ws.updates.checking);
-    ws.updates.installation = Installation::Ready("/nonexistent/rex-rune".into());
+    ws.updates.installation =
+        Installation::Ready("/nonexistent/rex-rune".into(), Some("99.0.0".into()));
     ws.check_updates_now();
     assert!(!ws.updates.checking);
     let _ = std::fs::remove_file(&ws.settings_path);
@@ -130,7 +131,10 @@ fn updater_controls_are_channel_gated_and_show_progress_error_and_restart() {
             .iter()
             .any(|e| e.text.as_deref().is_some_and(|t| t.contains("SHA-256")))
     );
-    rt.update(|s, _| s.updates.installation = Installation::Ready("/nonexistent/rex-rune".into()));
+    rt.update(|s, _| {
+        s.updates.installation =
+            Installation::Ready("/nonexistent/rex-rune".into(), Some("99.0.0".into()))
+    });
     rt.frame(1. / 60.);
     assert!(has(&rt, "updates-restart"));
     assert!(!has(&rt, "updates-install-now"));
@@ -138,7 +142,7 @@ fn updater_controls_are_channel_gated_and_show_progress_error_and_restart() {
     rt.state.install_update_now();
     assert!(matches!(
         rt.state.updates.installation,
-        Installation::Ready(_)
+        Installation::Ready(..)
     ));
     rt.update(|s, _| {
         s.updates.installation = Installation::Idle;
@@ -210,7 +214,7 @@ fn updater_settings_render_install_states() {
         ),
         (
             "updater-ready",
-            Installation::Ready("/nonexistent/rex-rune".into()),
+            Installation::Ready("/nonexistent/rex-rune".into(), Some("99.0.0".into())),
         ),
     ] {
         rt.update(|s, _| s.updates.installation = state);
@@ -254,6 +258,53 @@ fn page_says(rt: &Runtime<Workspace>, words: &str) -> bool {
     rt.elements()
         .iter()
         .any(|e| e.text.as_deref().is_some_and(|t| t.contains(words)))
+}
+
+#[test]
+fn a_verified_disk_upgrade_supersedes_the_cached_release_and_a_stale_retry() {
+    use rex_rune::update::{InstallStatus, Installed};
+    let mut ws = workspace();
+    ws.updates.channel = InstallChannel::Tarball;
+    ws.updates.config.current_version = "0.18.0".into();
+    ws.updates.state.latest_version = Some("0.19.0".into());
+    ws.updates.installation = Installation::Failed("previous failure".into());
+    ws.open_updates_settings();
+    let mut rt = runtime(ws);
+    settle(&mut rt);
+    assert!(has(&rt, "updates-install-now"));
+    rt.update(|s, _| {
+        s.updates.apply_status(InstallStatus::Restart(Installed {
+            binary: "/nonexistent/rex-rune".into(),
+            version: "0.19.1".into(),
+        }))
+    });
+    settle(&mut rt);
+    assert!(page_says(&rt, "0.18.0"));
+    assert!(page_says(&rt, "Rex Rune 0.19.1 is installed"));
+    assert!(has(&rt, "updates-restart"));
+    assert!(rt.state.updates.visible_notice(true).is_none());
+    assert!(rt.state.restart.lock().unwrap().is_none());
+    for key in [
+        "updates-install-now",
+        "updates-available-row",
+        "updates-install-failed",
+        "updates-copy-command",
+    ] {
+        assert!(!has(&rt, key), "{key}");
+    }
+
+    // A subsequent custom replacement invalidates the previous restart target too.
+    rt.update(|s, _| {
+        s.updates
+            .apply_status(InstallStatus::Channel(InstallChannel::Unmanaged))
+    });
+    settle(&mut rt);
+    assert!(page_says(&rt, "Standalone binary"));
+    assert!(page_says(&rt, "Self-update is unavailable"));
+    assert!(!page_says(&rt, "Release installer"));
+    assert!(!has(&rt, "updates-restart"));
+    assert!(!has(&rt, "updates-install-now"));
+    let _ = std::fs::remove_file(&rt.state.settings_path);
 }
 
 #[test]
@@ -407,7 +458,7 @@ fn a_pacman_update_reports_each_ending_and_restarts_only_after_an_upgrade() {
     rt.state.install_update_now();
     assert!(matches!(
         &rt.state.updates.installation,
-        Installation::Ready(binary) if binary == std::path::Path::new("/usr/bin/rex-rune")
+        Installation::Ready(binary, None) if binary == std::path::Path::new("/usr/bin/rex-rune")
     ));
     let _ = std::fs::remove_file(&rt.state.settings_path);
 }

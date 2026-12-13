@@ -473,6 +473,19 @@ pub struct ChannelGuidance {
     pub command: Option<String>,
 }
 
+/// A verified install.sh binary that can be used on the next launch.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Installed {
+    pub binary: PathBuf,
+    pub version: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum InstallStatus {
+    Channel(InstallChannel),
+    Restart(Installed),
+}
+
 #[derive(Serialize, Deserialize)]
 struct InstallReceipt {
     schema: u32,
@@ -489,21 +502,21 @@ impl InstallChannel {
             return Self::Source;
         }
         let exe = std::env::current_exe().ok();
-        let data_dir = xdg_data_dir();
+        Self::system_channel(exe.as_deref())
+            .unwrap_or_else(|| Self::receipt_channel(exe.as_deref(), &xdg_data_dir()))
+    }
+
+    // Build provenance and package markers always take precedence over a user receipt.
+    fn system_channel(exe: Option<&Path>) -> Option<Self> {
         let os_release = fs::read_to_string("/etc/os-release").ok();
-        let mut channel = Self::detect_with(
-            crate::BUILD_CHANNEL,
-            exe.as_deref(),
-            &data_dir,
-            os_release.as_deref(),
-        );
+        let mut channel = Self::build_or_package(crate::BUILD_CHANNEL, exe, os_release.as_deref())?;
         // `/etc/os-release` does not name Omarchy on every Omarchy system. What matters for
         // the instructions is what is installed: its updater, and the pacman hook that
         // refuses a direct `pacman -Syu`.
         if let Self::Pacman { omarchy, .. } = &mut channel {
             *omarchy = *omarchy || omarchy_installed(Path::new("/"));
         }
-        channel
+        Some(channel)
     }
 
     pub fn detect_with(
@@ -512,22 +525,23 @@ impl InstallChannel {
         data_dir: &Path,
         os_release: Option<&str>,
     ) -> Self {
-        match build_channel {
-            "source" | "" => return Self::Source,
-            "nix" => return Self::Nix,
-            _ => {}
+        let exe = exe_path.map(|p| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()));
+        Self::build_or_package(build_channel, exe.as_deref(), os_release)
+            .unwrap_or_else(|| Self::receipt_channel(exe.as_deref(), data_dir))
+    }
+
+    fn build_or_package(build: &str, exe: Option<&Path>, os_release: Option<&str>) -> Option<Self> {
+        match build {
+            "source" | "" => Some(Self::Source),
+            "nix" => Some(Self::Nix),
+            _ => parse_channel_marker(&find_channel_marker(exe?)?, os_release),
         }
-        let resolved_exe =
-            exe_path.and_then(|p| fs::canonicalize(p).ok().or_else(|| Some(p.to_path_buf())));
-        if let Some(exe) = &resolved_exe
-            && let Some(marker) = find_channel_marker(exe)
-            && let Some(channel) = parse_channel_marker(&marker, os_release)
-        {
-            return channel;
-        }
+    }
+
+    fn receipt_channel(resolved_exe: Option<&Path>, data_dir: &Path) -> Self {
         let receipt_path = data_dir.join("rex-rune/install.json");
-        if let Some(exe) = &resolved_exe
-            && verify_install_receipt(&receipt_path, exe)
+        if let Some(exe) = resolved_exe
+            && verified_install_receipt(&receipt_path, exe).is_some()
         {
             return Self::Tarball;
         }
@@ -763,27 +777,16 @@ pub fn is_omarchy(os_release: Option<&str>) -> bool {
     false
 }
 
-fn verify_install_receipt(receipt_path: &Path, resolved_exe: &Path) -> bool {
-    let Ok(bytes) = fs::read(receipt_path) else {
-        return false;
-    };
-    let Ok(receipt) = serde_json::from_slice::<InstallReceipt>(&bytes) else {
-        return false;
-    };
-    if receipt.schema != 1 || !is_hex_sha256(&receipt.sha256) {
-        return false;
+fn verified_install_receipt(receipt_path: &Path, resolved_exe: &Path) -> Option<InstallReceipt> {
+    let receipt: InstallReceipt = serde_json::from_slice(&fs::read(receipt_path).ok()?).ok()?;
+    if receipt.schema != 1
+        || !is_hex_sha256(&receipt.sha256)
+        || fs::canonicalize(&receipt.path).ok()? != resolved_exe
+        || hex_sha256(&fs::read(resolved_exe).ok()?) != receipt.sha256
+    {
+        return None;
     }
-    let receipt_target = Path::new(&receipt.path);
-    let resolved_target =
-        fs::canonicalize(receipt_target).unwrap_or_else(|_| receipt_target.to_path_buf());
-    if resolved_target != resolved_exe {
-        return false;
-    }
-    let Ok(exe_bytes) = fs::read(resolved_exe) else {
-        return false;
-    };
-    let digest = hex_sha256(&exe_bytes);
-    digest == receipt.sha256
+    Some(receipt)
 }
 
 fn hex_sha256(bytes: &[u8]) -> String {
