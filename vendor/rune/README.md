@@ -1,7 +1,7 @@
 # Vendored Rune
 
 `crates/rune` is [anomalyco/rune](https://github.com/anomalyco/rune) at
-`b3adba15d0eb32dd64ba5c50f0e19fefbb53b4d7` (MIT, see `LICENSE`). Its `Cargo.toml`
+`1830f3f958d66299003e84ed949bb06d38b0deed` (MIT, see `LICENSE`). Its `Cargo.toml`
 expands inherited package fields and dependencies, pins internal dependencies
 to that revision, and drops the standalone crate's workspace lint reference.
 The other Rune crates and four of upstream's five registry patches (`winit`,
@@ -14,11 +14,13 @@ patches. Rex overrides just
 in Rune's git source (see #271 below).
 
 Rex Rune enables `accessibility`, `dbus`, `metal-backend`, `svg`, `tooling` and
-`x11`. It leaves Hunspell, Rune's default embedded fonts and `pdf-preview` off.
-`b3adba15` keeps the same defaults as `541435f0`. The opt-in `exr` and `heif`
-decoders stay off. Rune's workspace now requires `libc` 0.2.190 or later
-([#6552](https://github.com/anomalyco/rune/pull/6552)). Both inherited
-entries use that floor and Rex already locks 0.2.191.
+`x11`. At `1830f3f9`, [#6792](https://github.com/anomalyco/rune/pull/6792)
+gates native raster codecs and colour conversion behind features. Rex now
+names `bmp`, `gif`, `icc`, `ico`, `jpeg`, `png` and `webp` explicitly to keep the
+native support it had at `b3adba15`. PNG also covers app icons, clipboard
+images and bitmap strikes in fonts. Hunspell, Rune's embedded fonts,
+`pdf-preview`, `speech`, `exr` and `heif` stay off.
+
 Since [#6053](https://github.com/anomalyco/rune/pull/6053), `rune-media` is
 optional. Rex drops `ogg-audio`, which previously pulled in `macos-media`
 and its AVFoundation and CoreMedia playback/recording links. Rex uses no
@@ -109,6 +111,15 @@ and `fast_exit_hide_after_last` opt-in unused. Rune still hides windows before
 `src/app/exit.rs` stops the workers and hands a restart to `exec`. A successful
 `exec` never returns to Rune to hide them later.
 
+At `1830f3f9`, [#6726](https://github.com/anomalyco/rune/pull/6726)
+guards foreign Wayland objects when the display dies and changes event-loop
+teardown order. Rex keeps its existing fast exit and restart path. Headless
+captures can now use the CPU painter on software-GL-only hosts
+([#6810](https://github.com/anomalyco/rune/pull/6810)). Check the adapter
+when comparing GPU captures. The D-Bus probe retry in
+[#6791](https://github.com/anomalyco/rune/pull/6791) belongs to `rune-notify`.
+Rex uses its own notification worker and does not link that crate.
+
 To refresh the copy: replace `crates/rune` with upstream's at the new revision,
 expand `workspace = true` in its `Cargo.toml` from upstream's workspace table,
 replace internal path dependencies (including the renamed AccessKit adapters)
@@ -159,7 +170,7 @@ missing in AccessKit's AT-SPI adapter, which re-filters only the nodes an
 update changed, while `common_filter` keeps a clipping node's child only when
 it is inside (or next to a visible sibling inside) the node's bounding box:
 rows a scroll brought in were listed as children but never registered on
-D-Bus. Rune's adapter at `b3adba15` is unchanged from `541435f0`. All five
+D-Bus. Rune's adapter at `1830f3f9` is unchanged from `b3adba15`. All five
 regressions still fail against upstream with only the test hunks and the
 `collect::<Vec<_>>()` annotation needed by the upstream spelling test.
 Rex carries the same fix.
@@ -169,7 +180,7 @@ Rex carries the same fix.
 - **Newly scrolled-in rows on AT-SPI (#271), outside this crate:** this
   crate is unchanged for it; the fix is in
   [`vendor/rune-accesskit-atspi-common`](../rune-accesskit-atspi-common/REX-RUNE.md),
-  Rune's internal adapter at `b3adba15` plus a re-filter of a clipping node's
+  Rune's internal adapter at `1830f3f9` plus a re-filter of a clipping node's
   children when its bounds or transform change. The root `Cargo.toml` patches
   the adapter in Rune's git source, so a Rune bump
   re-makes that copy from the new revision (or drops it once Rune's own copy

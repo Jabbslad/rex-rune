@@ -236,8 +236,9 @@ fn build_parked_subtree(
         n.set_elided(None);
         n.clear_run_layout();
         n.clear_tabular_layout();
-        // Release all shaped `TextLayout` handles (`Single`, `Paragraphs`, `Columns`, `Custom`)
-        // so parked subtrees never pin unbounded Parley buffers outside `TextSystem`'s cache.
+        // Drop `TextLayout` handles on park while keeping Taffy `measures` so warm splices skip
+        // Taffy text measurement and re-link cached `Rc<Layout<Ink>>` from `TextSystem::layouts`
+        // in O(1), with zero double-counting in `memo.cold` and zero `Rc::strong_count > 1` pinning.
         if n.has_text() {
             n.set_text_layout(None);
             n.set_text_epoch(0);
@@ -305,7 +306,6 @@ fn build_parked_subtree(
         hover_withins: hover_withins.into_boxed_slice(),
         nested_flats,
         estimated_bytes,
-        #[cfg(not(target_arch = "wasm32"))]
         parked_at: ParkedAt::Pending,
     })
 }
@@ -449,7 +449,9 @@ pub(in crate::runtime) fn stage_unmounted_for_park(
     let max_bytes = memo.parked.byte_budget();
     let mut staged_nodes: usize = memo.park_staging.iter().map(|e| e.nodes.len()).sum();
     let mut staged_bytes: usize = memo.park_staging.iter().map(|e| e.estimated_bytes).sum();
-    let mut covered: Vec<(usize, usize)> = Vec::new();
+    // `candidates` is sorted by ascending `start`, so `end <= max_covered_end` is an O(1) exact
+    // containment check against all previously parked spans without an O(M^2) vector scan.
+    let mut max_covered_end = 0usize;
     let old_live = &old_nodes[..old_present_len];
 
     for (key, start, len) in candidates {
@@ -460,7 +462,7 @@ pub(in crate::runtime) fn stage_unmounted_for_park(
             break;
         }
         let end = start + len;
-        if covered.iter().any(|&(cs, ce)| start >= cs && end <= ce) {
+        if end <= max_covered_end {
             continue;
         }
         let Some(flat) = (match key {
@@ -486,7 +488,7 @@ pub(in crate::runtime) fn stage_unmounted_for_park(
         ) {
             staged_nodes += parked.nodes.len();
             staged_bytes = staged_bytes.saturating_add(parked.estimated_bytes);
-            covered.push((start, end));
+            max_covered_end = max_covered_end.max(end);
             memo.park_staging.push(parked);
         }
     }

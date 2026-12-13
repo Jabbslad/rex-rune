@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- Rune advances 154 commits from `b3adba15` to `1830f3f9`. It handles Wayland display loss during shutdown ([#6726](https://github.com/anomalyco/rune/pull/6726)), reduces accessibility work during motion ([#6704](https://github.com/anomalyco/rune/pull/6704), [#6757](https://github.com/anomalyco/rune/pull/6757), [#6820](https://github.com/anomalyco/rune/pull/6820)) and can render headless captures on the CPU when only software OpenGL is available ([#6810](https://github.com/anomalyco/rune/pull/6810)).
+
 ### Fixed
 
 - Rex Rune can now connect to SSH gateways that accept Rex commands but have no shell. It asks Rex for the socket without starting a server and can keep the connection open without running a remote command. Thanks to [@bilby91](https://github.com/bilby91) for the fix ([#364](https://github.com/shuv1337/rex-rune/issues/364)).

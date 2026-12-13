@@ -96,10 +96,11 @@ mod verify_tests;
 pub(crate) use built::Shared;
 pub(crate) use built::{Built, BuiltRc, RetainedSiblingPlan, el_flatten_reusable, el_has_pixels, has_focused_input};
 pub(crate) use reads::{
-    Reads, Replayed, read_anchor_placement, read_caret, read_clock_generation, read_edr_headroom,
+    Reads, Replayed, in_retained_region_window_reads, read_anchor_placement, read_caret, read_clock_generation, read_edr_headroom,
     read_field_selection, read_keyboard_resizes_viewport, read_layout, read_layout_with,
     read_network_status, read_popup_open, read_selection, read_shader_status, read_system_chrome,
-    read_unoccluded_viewport_size, read_visible_viewport, read_wall_wake, read_window_size,
+    read_unoccluded_viewport_size, read_visible_viewport, read_wall_wake, read_window_height,
+    read_window_size, read_window_width,
     recording,
     recording_with,
 };
@@ -163,7 +164,6 @@ struct Entry {
     cold_since: u64,
     /// `NaN` while live; otherwise the clock seconds (`RuntimeCore::now_clock`) when this entry
     /// first went unmounted, for native age expiry on `TrimUnused` (see `cold_age`).
-    #[cfg(not(target_arch = "wasm32"))]
     cold_at_s: f64,
     /// `0` when built in `view`, else [`virtual_row_tag`] of the `virtual_rows` row that built it.
     virtual_row: u64,
@@ -171,6 +171,10 @@ struct Entry {
     retained_region: u64,
     /// Nesting depth when built, used to evict enclosing parents before nested children on ties.
     depth: u16,
+    /// `true` once reused in a later commit or re-inserted from the recently-evicted ghost ring.
+    promoted: bool,
+    /// Low 32 bits of `keep_epoch` when built/promoted (ignores same-commit retry passes).
+    commit: u32,
 }
 
 struct ColdEvictItem {
@@ -179,6 +183,17 @@ struct ColdEvictItem {
     depth: u16,
     sort_len: usize,
     id: EntryKey,
+}
+
+/// Runtime-owned record of the scrollport whose interior subtree passed
+/// `validate_interior_subtree` on an accepted committing bounded remount.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CleanScrollport {
+    pub(crate) scroll_id: rune_motion::NodeId,
+    pub(crate) scroll_taffy: rune_taffy::prelude::SlotId,
+    pub(crate) commit: u64,
+    pub(crate) scroll_idx: usize,
+    pub(crate) scroll_end: usize,
 }
 
 /// One window's cached subtrees.
@@ -199,12 +214,14 @@ pub(crate) struct MemoCache {
     pub(crate) split_scratch: Vec<bool>,
     pub(crate) remount_spine: Vec<bool>,
     pub(crate) remount_old_to_new: Vec<u32>,
+    pub(crate) remount_clean_scrollport: Option<CleanScrollport>,
     pub(crate) path_scratch: String,
     id_scratch: String,
     pure_counts: HashMap<(u64, u64, u64, u64), u32>,
     nested_scratch: Vec<(EntryKey, u64)>,
     live_ids_scratch: crate::runtime::HashSet<u64>,
     cold_evict_scratch: Vec<ColdEvictItem>,
+    ghost: retention::GhostRing,
     pub(crate) present_len: usize,
     pass: u64,
     last_since: u64,
@@ -224,28 +241,45 @@ pub(crate) struct MemoCache {
     pub(crate) dep_pull_validations: usize,
     #[cfg(test)]
     pub(crate) last_reused_nodes: usize,
+    #[cfg(test)]
+    pub(crate) remount_last_interior_visited: usize,
 }
 
 impl MemoCache {
     pub(crate) fn clear(&mut self) {
-        self.entries.clear();
-        self.digest_entries.clear();
-        self.flattened.clear();
-        self.flattened_lists.clear();
-        self.flattened_siblings.clear();
+        self.entries = HashMap::default();
+        self.digest_entries = HashMap::default();
+        self.flattened = crate::runtime::HashMap::default();
+        self.flattened_lists = crate::runtime::HashMap::default();
+        self.flattened_siblings = crate::runtime::HashMap::default();
+        self.pure_counts = HashMap::default();
         self.parked.clear();
-        self.park_staging.clear();
+        self.park_staging = Vec::new();
         self.park_staging_commit = None;
+        self.pending_scratch = Vec::new();
+        self.reused_scratch = Vec::new();
+        self.skip_scratch = Vec::new();
+        self.split_scratch = Vec::new();
+        self.remount_spine = Vec::new();
+        self.remount_old_to_new = Vec::new();
+        self.path_scratch = String::new();
+        self.id_scratch = String::new();
+        self.nested_scratch = Vec::new();
+        self.live_ids_scratch = crate::runtime::HashSet::default();
+        self.cold_evict_scratch = Vec::new();
+        self.ghost.clear();
+        self.remount_clean_scrollport = None;
         self.present_len = 0;
         self.last_since = 0;
         self.gauges.clear();
+        self.sync_tables_gauge();
     }
 
     /// Flushes all parked flattened subtrees and staged snapshots (called on rest/hide).
     #[inline]
     pub(crate) fn clear_parked(&mut self) {
         self.parked.clear();
-        self.park_staging.clear();
+        self.park_staging = Vec::new();
         self.park_staging_commit = None;
     }
 
@@ -258,8 +292,6 @@ impl MemoCache {
         self.entries.values().any(|e| e.built.has_pixels)
             || self.digest_entries.values().any(|e| e.built.has_pixels)
     }
-
-
 
     /// No memos, counting passes on from this cache's, for a build that must start from scratch.
     pub(crate) fn emptied(&self) -> MemoCache {
@@ -501,18 +533,12 @@ fn with_scope_field<R>(value: u64, slot: fn(&mut Scope) -> &mut u64, f: impl FnO
 }
 
 #[inline]
-pub(crate) fn in_retained_region<R>(region_id: u64, f: impl FnOnce() -> R) -> R {
-    with_scope_field(region_id, |s| &mut s.retained_region, f)
-}
+pub(crate) fn in_retained_region<R>(region_id: u64, f: impl FnOnce() -> R) -> R { with_scope_field(region_id, |s| &mut s.retained_region, f) }
 
-pub(crate) fn virtual_row_tag(list_path: &str, row_key: &str) -> u64 {
-    hash_of(&(list_path, row_key)).max(1)
-}
+pub(crate) fn virtual_row_tag(list_path: &str, row_key: &str) -> u64 { hash_of(&(list_path, row_key)).max(1) }
 
 #[inline]
-pub(crate) fn in_virtual_row<R>(tag: u64, f: impl FnOnce() -> R) -> R {
-    with_scope_field(tag, |s| &mut s.virtual_row, f)
-}
+pub(crate) fn in_virtual_row<R>(tag: u64, f: impl FnOnce() -> R) -> R { with_scope_field(tag, |s| &mut s.virtual_row, f) }
 
 fn revive_matching(cache: &mut MemoCache, pass: u64, keep: impl Fn(&Entry) -> bool) {
     let mut nested = std::mem::take(&mut cache.nested_scratch);
@@ -526,7 +552,7 @@ fn revive_matching(cache: &mut MemoCache, pass: u64, keep: impl Fn(&Entry) -> bo
         }
     }
     if !nested.is_empty() {
-        keep_nested_rows(cache, &mut nested, pass);
+        keep_nested_rows(cache, &mut nested, pass, cache.keep_epoch as u32, false);
     }
     cache.nested_scratch = nested;
 }
@@ -725,7 +751,7 @@ fn memo_inner(key: &mut dyn MemoKeySlot, raw_version: u64, region: bool, build: 
 }
 
 /// Marks the memos built inside a reused one as used, so they survive to its next build.
-fn keep_nested_rows(cache: &mut MemoCache, ids: &mut Vec<(EntryKey, u64)>, pass: u64) {
+fn keep_nested_rows(cache: &mut MemoCache, ids: &mut Vec<(EntryKey, u64)>, pass: u64, keep_epoch: u32, promote: bool) {
     while let Some((id, virtual_row)) = ids.pop() {
         let entry = match &id {
             EntryKey::Named(name) => cache.entries.get_mut(name),
@@ -735,6 +761,10 @@ fn keep_nested_rows(cache: &mut MemoCache, ids: &mut Vec<(EntryKey, u64)>, pass:
             && e.pass != pass
         {
             e.pass = pass;
+            if promote && e.commit != keep_epoch {
+                e.promoted = true;
+                e.commit = keep_epoch;
+            }
             retention::revive_entry(&mut cache.gauges, e);
             e.virtual_row = virtual_row;
             ids.extend(e.nested.iter().map(|nested| (nested.clone(), virtual_row)));

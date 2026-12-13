@@ -7,7 +7,7 @@ pub(crate) enum OverscanFill {
     #[default]
     Settled,
     /// Offscreen overscan rows outside `range` still need incremental fill commits.
-    Deferred,
+    Deferred { pinned: bool },
     /// The latest fill batch reached the pre-layout `(full_start, full_end)`; if layout measures
     /// any row shorter than estimated so another row now fits in the target window, re-arm
     /// [`Self::Deferred`] in [`VirtualList::commit_mounted`].
@@ -24,12 +24,14 @@ pub(crate) enum SelectBudget<'a> {
     /// `INDEXED_BUDGET` per side whenever the viewport reaches unmounted rows; pinned lists stay
     /// unbudgeted on normal non-deferred commits.
     Scroll(&'a HashSet<String>),
-    /// Freshly mounted, restored, or replaced bottom-pinned settle pass: mount 100% of visible
-    /// rows plus `PINNED_FIRST_GUARD` above and mark [`OverscanFill::Deferred`] if any rows remain.
+    /// Freshly mounted, restored, or replaced bottom-pinned pass (including `!lands` tab switches
+    /// and early fresh-window retries): mount 100% of visible rows plus `PINNED_FIRST_GUARD` above
+    /// and mark [`OverscanFill::Deferred`] if any rows remain.
     PinnedFirst(&'a HashSet<String>),
-    /// Freshly mounted, restored, or replaced unpinned (scrolled-up) settle pass on anchored lists:
-    /// mount 100% of visible rows plus `PINNED_FIRST_GUARD` around the viewport on Frame 0 and mark
-    /// [`OverscanFill::Deferred`] so offscreen overscan hydrates progressively via `virtual_fill`.
+    /// Freshly mounted, restored, or replaced unpinned pass (including instant/unprompted opens
+    /// and early fresh-window retries) on anchored lists: mount 100% of visible rows plus
+    /// `PINNED_FIRST_GUARD` around the viewport on Frame 0 and mark [`OverscanFill::Deferred`] so
+    /// offscreen overscan hydrates progressively via `virtual_fill`.
     UnpinnedFirst(&'a HashSet<String>),
     /// Incremental bottom-pinned overscan fill: mount 100% of visible rows plus up to
     /// `INDEXED_BUDGET` (at least one unmounted row) above per frame while keeping
@@ -44,6 +46,7 @@ impl<'a> SelectBudget<'a> {
     pub(crate) fn for_window(
         indexed: bool,
         spreads: bool,
+        budgets_fresh_retry: bool,
         rescaled: bool,
         pinned: bool,
         no_anchor: bool,
@@ -54,15 +57,22 @@ impl<'a> SelectBudget<'a> {
         deferred_overscan_fill: bool,
         shown: &'a HashSet<String>,
     ) -> Self {
-        if !(indexed && spreads && !rescaled) {
+        if !indexed || rescaled || force_all {
+            return Self::None;
+        }
+        if (spreads || budgets_fresh_retry) && committing && fresh_window {
+            if pinned {
+                return Self::PinnedFirst(shown);
+            }
+            if !no_anchor {
+                return Self::UnpinnedFirst(shown);
+            }
+        }
+        if !spreads {
             Self::None
-        } else if pinned && lands && committing && !force_all && fresh_window {
-            Self::PinnedFirst(shown)
-        } else if !pinned && !no_anchor && lands && committing && !force_all && fresh_window {
-            Self::UnpinnedFirst(shown)
-        } else if pinned && committing && !force_all && deferred_overscan_fill {
+        } else if pinned && committing && deferred_overscan_fill {
             Self::PinnedFill(shown)
-        } else if !pinned && committing && !force_all && deferred_overscan_fill {
+        } else if !pinned && committing && deferred_overscan_fill {
             Self::Scroll(shown)
         } else if !lands {
             Self::Scroll(shown)
@@ -78,7 +88,7 @@ impl VirtualList {
     #[inline]
     pub(crate) fn has_deferred_overscan_fill(&self) -> bool {
         match self.overscan_fill {
-            OverscanFill::Deferred => true,
+            OverscanFill::Deferred { .. } => true,
             OverscanFill::Verifying { offset_bits, pinned } => {
                 let offset = if pinned {
                     self.max_offset()
@@ -196,10 +206,10 @@ impl VirtualList {
                 self.select_budgeted(offset, full_start, full_end, pad, gap, vp, est, shown, budget_px)
             }
             SelectBudget::PinnedFirst(shown) if pinned => {
-                self.select_viewport_first(offset, full_start, full_end, pad, gap, vp, est, shown)
+                self.select_viewport_first(offset, true, full_start, full_end, pad, gap, vp, est, shown)
             }
             SelectBudget::UnpinnedFirst(shown) if !pinned => {
-                self.select_viewport_first(offset, full_start, full_end, pad, gap, vp, est, shown)
+                self.select_viewport_first(offset, false, full_start, full_end, pad, gap, vp, est, shown)
             }
             SelectBudget::PinnedFill(shown) if pinned => {
                 let budget_px = if vp > 0.0 && self.overscan_vp() > 0.0 {
@@ -209,7 +219,13 @@ impl VirtualList {
                 };
                 self.select_budgeted(offset, full_start, full_end, pad, gap, vp, est, shown, budget_px)
             }
-            _ => (full_start, full_end),
+            _ => {
+                if self.mounted.is_none() {
+                    self.expand_for_undershoot(offset, pinned, pad, gap, vp, est, (full_start, full_end))
+                } else {
+                    (full_start, full_end)
+                }
+            }
         };
         // Rows drawn in the viewport stay while motion still shows them where layout has moved
         // them out (rows below a fold gliding open), within an overscan of the window.
@@ -229,22 +245,21 @@ impl VirtualList {
         self.anchor = if disable { None } else { self.anchor_at(offset) };
         end = end.max(start);
         if committing {
+            let continuing_fill = self.overscan_fill != OverscanFill::Settled;
             let in_fill = pinned
                 || matches!(budget, SelectBudget::UnpinnedFirst(_))
-                || (matches!(budget, SelectBudget::Scroll(_))
-                    && self.overscan_fill != OverscanFill::Settled);
+                || (matches!(budget, SelectBudget::Scroll(_)) && continuing_fill);
             let has_more = start > full_start || end < full_end;
             let can_expand = start > 0 || (!pinned && end < self.row_count());
             self.overscan_fill = if in_fill && has_more {
-                OverscanFill::Deferred
+                OverscanFill::Deferred { pinned }
             } else if can_expand
                 && (matches!(
                     budget,
                     SelectBudget::PinnedFirst(_)
                         | SelectBudget::PinnedFill(_)
                         | SelectBudget::UnpinnedFirst(_)
-                ) || (matches!(budget, SelectBudget::Scroll(_))
-                    && self.overscan_fill != OverscanFill::Settled))
+                ) || (matches!(budget, SelectBudget::Scroll(_)) && continuing_fill))
             {
                 OverscanFill::Verifying {
                     offset_bits: offset.to_bits(),
@@ -261,6 +276,7 @@ impl VirtualList {
     fn select_viewport_first(
         &self,
         offset: f64,
+        pinned: bool,
         full_start: usize,
         full_end: usize,
         pad: f64,
@@ -280,8 +296,79 @@ impl VirtualList {
             (full_start, full_end)
         } else {
             let budget_px = vp * f64::from(PINNED_FIRST_GUARD.min(self.overscan_vp()));
-            self.select_budgeted(offset, full_start, full_end, pad, gap, vp, est, shown, budget_px)
+            let picked = self.select_budgeted(offset, full_start, full_end, pad, gap, vp, est, shown, budget_px);
+            self.expand_for_undershoot(offset, pinned, pad, gap, vp, est, picked)
         }
+    }
+
+    /// When a retry pass sees already-measured rows inside the viewport whose average height
+    /// undershoots `est`, `self.extents` still prices unmeasured rows at `est`, causing narrow
+    /// retries that can overflow `Pass::Forced`. Project the remaining uncovered viewport using
+    /// the measured average stride so fresh mounts converge in 2–3 passes.
+    #[allow(clippy::too_many_arguments)]
+    fn expand_for_undershoot(
+        &self,
+        offset: f64,
+        pinned: bool,
+        pad: f64,
+        gap: f64,
+        vp: f64,
+        est: f64,
+        (mut from, mut to): (usize, usize),
+    ) -> (usize, usize) {
+        let rows = self.row_count();
+        if rows == 0 || vp <= 0.0 || est <= 0.0 {
+            return (from, to);
+        }
+        let vis_start = self.extents.first_ending_after_with_pad(pad, offset).min(rows);
+        let vis_end = self.extents.first_starting_at_or_after_with_pad(pad, offset + vp).max(vis_start).min(rows);
+        let mut measured_count = 0usize;
+        let mut measured_sum = 0.0_f64;
+        let mut covered_vp = 0.0_f64;
+        let mut first_measured: Option<usize> = None;
+        let mut last_measured: Option<usize> = None;
+        for r in vis_start..vis_end {
+            let a = (pad + self.prefix(r)).max(offset);
+            let b = (pad + self.prefix(r + 1)).min(offset + vp);
+            let overlap = (b - a).max(0.0);
+            if let Some(h) = self.measured.get(r).and_then(|m| m.to_option()) {
+                measured_count += 1;
+                measured_sum += f64::from(h);
+                covered_vp += overlap;
+                first_measured.get_or_insert(r);
+                last_measured = Some(r);
+            } else if self.known_height(r).is_some() {
+                covered_vp += overlap;
+            }
+        }
+        if measured_count == 0 {
+            return (from, to);
+        }
+        let avg_measured = measured_sum / measured_count as f64;
+        let remaining_vp = (vp - covered_vp).max(0.0);
+        if remaining_vp <= 0.5 || avg_measured >= est {
+            return (from, to);
+        }
+        let avg_stride = (avg_measured + gap).max(4.0);
+        let safety = if self.overscan_vp() > 0.0 { 2 } else { 0 };
+        let need = ((remaining_vp / avg_stride).ceil() as usize + safety).min(256);
+        let (Some(first_m), Some(last_m)) = (first_measured, last_measured) else {
+            return (from, to);
+        };
+        if pinned {
+            from = from.min(first_m.saturating_sub(need));
+        } else {
+            let next_to = (last_m + 1).saturating_add(need).min(rows);
+            to = to.max(next_to);
+            if to == rows && first_m > 0 {
+                let added_below = to.saturating_sub(last_m + 1);
+                let rem_above = need.saturating_sub(added_below);
+                if rem_above > 0 {
+                    from = from.min(first_m.saturating_sub(rem_above));
+                }
+            }
+        }
+        (from, to.max(from))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -364,6 +451,9 @@ impl VirtualList {
             self.last_committed_geom = Some(geom);
         }
         self.mounted = next_mounted;
+        if self.viewport.is_finite() && self.viewport > 0.0 {
+            self.last_measured_viewport = self.viewport;
+        }
         if let OverscanFill::Verifying { offset_bits, pinned } = self.overscan_fill {
             let check_offset = if pinned {
                 self.max_offset()
@@ -371,7 +461,7 @@ impl VirtualList {
                 f64::from_bits(offset_bits)
             };
             self.overscan_fill = if self.viewport > 0.0 && self.unfilled(check_offset, pinned) > 0 {
-                OverscanFill::Deferred
+                OverscanFill::Deferred { pinned }
             } else {
                 OverscanFill::Settled
             };
@@ -381,8 +471,8 @@ impl VirtualList {
 
     /// Scrubs all live-mount, closure, element, `Pixels` and scroll-anchor references before
     /// parking this table in `RecentVirtuals`, keeping only reusable `keys`, `places`,
-    /// `measured`, `known`, `estimates`, `extents`, `row_no_anchor`, `born` and
-    /// `heights_cache`.
+    /// `measured`, `known`, `estimates`, `extents`, `row_no_anchor`, `born`,
+    /// `last_measured_viewport` and `heights_cache`.
     pub(crate) fn prepare_for_park(&mut self) {
         self.keys_fresh = false;
         self.held = false;
@@ -408,6 +498,9 @@ impl VirtualList {
         self.selection = Default::default();
         self.selected_row = None;
         self.reveal_selected = None;
+        if self.viewport.is_finite() && self.viewport > 0.0 {
+            self.last_measured_viewport = self.viewport;
+        }
         self.viewport = 0.0;
         self.top = 0.0;
         self.tail = 0.0;
