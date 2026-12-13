@@ -289,7 +289,8 @@ pub struct Workspace {
 pub struct TabStrip {
     pub room: f32,
     pub viewport: [f32; 4],
-    pub selected_edges: Option<[f32; 2]>,
+    /// The selected tab's element key and content-relative edges, as last laid out.
+    pub selected_edges: Option<(String, [f32; 2])>,
     pub content: f32,
     pub pos: rune::Live<[f32; 2]>,
     pub fade: [rune::Live<f32>; 2],

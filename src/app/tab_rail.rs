@@ -360,6 +360,9 @@ fn append_tabs(s: &Workspace, cx: SlotCtx<'_>, mut names: El) -> (El, f32, f32) 
 
 /// Keep a visible selection in view when a title or status changes the layout.
 /// Compare both layouts at the current scroll offset so paging away still works.
+/// Edges are remembered with the element they belong to: two elements that both read as
+/// selected in one strip (a pin and its tab, over a stale cached view) would otherwise take
+/// each other's edges for their own and scroll the strip back and forth without end.
 pub(super) fn follow_selected(tab: El, slot: Option<SlotId>, key: String) -> El {
     tab.on_layout_tx(move |s: &mut Workspace, [x, _, width, _], tx| {
         let rail = match slot {
@@ -374,12 +377,19 @@ pub(super) fn follow_selected(tab: El, slot: Option<SlotId>, key: String) -> El 
         let offset = rail.pos.get()[0];
         let left = x - rail.viewport[0] + offset;
         let edges = [left, left + width];
+        let room = rail.viewport[2];
         let visible = |[start, end]: [f32; 2]| {
             // A narrow strip can show only part of a wide tab.
-            let room = rail.viewport[2];
             end.min(offset + room) - start.max(offset) >= (end - start).min(room) - 0.5
         };
-        if rail.selected_edges.replace(edges).is_some_and(visible) && !visible(edges) {
+        let was = match &mut rail.selected_edges {
+            Some((owner, last)) if *owner == key => Some(std::mem::replace(last, edges)),
+            other => {
+                *other = Some((key.clone(), edges));
+                None
+            }
+        };
+        if was.is_some_and(visible) && !visible(edges) {
             tx.scroll_into_view(key.clone());
         } else {
             tx.live_only();

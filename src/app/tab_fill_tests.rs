@@ -642,3 +642,198 @@ fn selected_tab_follows_title_changes_until_scrolled_away() {
         assert_eq!(rt.state.tab_strip.pos.get()[0], offset);
     }
 }
+
+fn numbered(ws: &mut Workspace, active: &str) {
+    extra_tabs(ws);
+    let view = ws.hosts[0].model.views.get_mut("s").unwrap();
+    for (i, tab) in view.windows.iter_mut().enumerate() {
+        tab.label = Some(format!("T{i}"));
+    }
+    view.active_window_id = Some(active.into());
+}
+
+fn frames(rt: &mut Runtime<Workspace>, count: usize) {
+    for _ in 0..count {
+        rt.frame(1. / 60.);
+    }
+}
+
+fn rename(rt: &mut Runtime<Workspace>, index: usize, title: &str) {
+    rt.update(|s, _| {
+        let view = s.hosts[0].model.views.get_mut("s").unwrap();
+        view.windows[index].label = Some(title.into());
+    });
+    frames(rt, 60);
+}
+
+fn in_view(rt: &Runtime<Workspace>, key: &str) -> bool {
+    let tab = element(rt, key);
+    (tab.visible[2] - tab.rect[2].min(rect(rt, "tabs")[2])).abs() < 1.
+}
+
+/// A pin whose saved session still lists its tab in a stale cached view reads as selected
+/// beside the tab itself. The two cannot both fit, and neither may chase the other.
+#[test]
+fn a_pin_and_its_tab_both_selected_leave_the_strip_at_rest() {
+    let (mut ws, _host) = tabbed_workspace("single");
+    numbered(&mut ws, "extra-7");
+    ws.settings.experimental.multi_server_workspaces = true;
+    let model = &mut ws.hosts[0].model;
+    model.sessions.push(session("old"));
+    let mut stale = model.views["s"].clone();
+    stale
+        .windows
+        .retain(|w| w.window_id.as_deref() == Some("extra-7"));
+    model.views.insert("old".into(), stale);
+    ws.settings.pinned_tabs.push(rex_rune::settings::PinnedTab {
+        endpoint: ws.settings.hosts[0].endpoint.clone(),
+        session: "old".into(),
+        window: "extra-7".into(),
+        label: "T9".into(),
+    });
+    let mut rt = polled_runtime_at(ws, (640., 480.));
+    rt.check_live_only(false);
+    frames(&mut rt, 60);
+    let pin = rt.state.settings.pinned_tabs[0].clone();
+    assert!(
+        rt.state.pin_presentation(&pin).2,
+        "the pin reads as selected"
+    );
+    assert!(has(&rt, "pinned-tab:0") && has(&rt, "tab:extra-7"));
+    assert!(rect(&rt, "tabs")[2] < rect(&rt, "tab-names")[2] / 2.);
+    rename(&mut rt, 0, "Building example project 0");
+    let (offset, commits) = (rt.state.tab_strip.pos.get(), rt.stats.commits);
+    for frame in 0..120 {
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.tab_strip.pos.get(), offset, "frame {frame}");
+    }
+    assert_eq!(rt.stats.commits, commits, "a strip at rest draws nothing");
+}
+
+#[test]
+fn a_hand_scroll_outlasts_title_and_word_changes_and_paging_back_follows_again() {
+    let (mut ws, _host) = tabbed_workspace("single");
+    numbered(&mut ws, "extra-7");
+    let mut rt = polled_runtime_at(ws, (1024., 480.));
+    rt.check_live_only(false);
+    frames(&mut rt, 60);
+    let key = "tab:extra-7";
+    assert!(in_view(&rt, key));
+
+    // Scrolling by hand redraws nothing: the selected tab only notes where it is.
+    click(&mut rt, "previous-tabs");
+    rt.frame(1. / 60.);
+    let commits = rt.stats.commits;
+    frames(&mut rt, 60);
+    assert_eq!(rt.stats.commits, commits, "a scroll runs no view");
+    let away = rt.state.tab_strip.pos.get()[0];
+    assert!(!in_view(&rt, key));
+    rename(&mut rt, 1, "Another long project title");
+    rt.update(|s, _| {
+        let target = s.tab_target(0, "s", "single").expect("a tab");
+        s.set_tab_muted(&target, true);
+    });
+    frames(&mut rt, 60);
+    assert!(has(&rt, "tab-muted:single"));
+    assert_eq!(
+        rt.state.tab_strip.pos.get()[0],
+        away,
+        "the hand's scroll stays"
+    );
+
+    // Back in sight by hand, it follows again: a title before it, its own, a closed tab
+    // before it and a move to the front.
+    for _ in 0..3 {
+        click(&mut rt, "next-tabs");
+        frames(&mut rt, 60);
+    }
+    assert!(in_view(&rt, key));
+    rename(&mut rt, 2, "Yet another quite long project title");
+    assert!(in_view(&rt, key), "a longer title before it");
+    rename(
+        &mut rt,
+        9,
+        "The selected tab's own title, far longer than a tab is wide",
+    );
+    assert!(in_view(&rt, key), "its own longer title");
+    rt.update(|s, _| {
+        let view = s.hosts[0].model.views.get_mut("s").unwrap();
+        view.windows.remove(0);
+    });
+    frames(&mut rt, 60);
+    assert!(in_view(&rt, key), "a tab before it closed");
+    rt.update(|s, _| {
+        let tabs = &mut s.hosts[0].model.views.get_mut("s").unwrap().windows;
+        tabs.rotate_right(1);
+    });
+    frames(&mut rt, 60);
+    assert_eq!(
+        rect(&rt, key)[0],
+        rect(&rt, "tabs")[0],
+        "moved to the front"
+    );
+    assert!(in_view(&rt, key));
+}
+
+/// The first title that makes the strip overflow brings the paging arrows, which narrow it.
+#[test]
+fn the_selected_tab_stays_in_view_when_titles_first_overflow_the_strip() {
+    for (width, fill, numbers) in [
+        (1000., false, false),
+        (1000., false, true),
+        (1000., true, false),
+        (900., false, false),
+        (1000., true, true),
+        (640., true, true),
+    ] {
+        let (mut ws, _host) = tabbed_workspace("single");
+        let view = ws.hosts[0].model.views.get_mut("s").unwrap();
+        let template = view.windows[0].clone();
+        for i in 0..3 {
+            let mut tab = template.clone();
+            tab.window_id = Some(format!("extra-{i}"));
+            view.windows.push(tab);
+        }
+        for (i, tab) in view.windows.iter_mut().enumerate() {
+            tab.label = Some(format!("T{i}"));
+        }
+        view.active_window_id = Some("extra-2".into());
+        ws.settings.interface.tabs_fill_available_space = fill;
+        ws.settings.interface.tab_numbers = numbers;
+        let mut rt = polled_runtime_at(ws, (width, 480.));
+        frames(&mut rt, 60);
+        let note = format!("{width} fill {fill} numbers {numbers}");
+        assert!(in_view(&rt, "tab:extra-2"), "{note}");
+        let arrows = has(&rt, "previous-tabs");
+        for index in 0..3 {
+            rename(&mut rt, index, &format!("Building example project {index}"));
+            assert!(in_view(&rt, "tab:extra-2"), "{note} after title {index}");
+        }
+        // Filling tabs share the width instead, until their floors no longer fit.
+        if !fill {
+            assert!(has(&rt, "previous-tabs"), "{note}");
+            assert!(!arrows, "{note}: the strip overflows only now");
+        }
+    }
+}
+
+#[test]
+fn a_selected_tab_wider_than_a_narrow_strip_comes_to_rest() {
+    let (mut ws, _host) = tabbed_workspace("single");
+    numbered(&mut ws, "extra-7");
+    download(&mut ws);
+    let mut rt = polled_runtime_at(ws, (640., 480.));
+    rt.check_live_only(false);
+    frames(&mut rt, 60);
+    rename(
+        &mut rt,
+        9,
+        "The selected tab's own title, far longer than a tab is wide",
+    );
+    assert!(rect(&rt, "tab:extra-7")[2] > rect(&rt, "tabs")[2]);
+    assert!(in_view(&rt, "tab:extra-7"));
+    let (offset, commits) = (rt.state.tab_strip.pos.get(), rt.stats.commits);
+    frames(&mut rt, 120);
+    assert_eq!(rt.state.tab_strip.pos.get(), offset);
+    assert_eq!(rt.stats.commits, commits, "a strip at rest draws nothing");
+}
