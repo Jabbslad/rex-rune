@@ -4,8 +4,8 @@
 //! ordinary poll-driven state changes still skip immediate rebuilds while coalescing into a
 //! bounded 1 Hz non-drawing refresh (reusing [`crate::a11y::throttle::MOTION_MAX_DEFER`]) so
 //! assistive clients observe background updates without waiting for the window to uncover.
-//! Once the due build runs (or when the window uncovers, deactivates accessibility, loses its
-//! screen reader, or takes an immediate exception build), the state returns cleanly to `Idle`
+//! Once the due build runs—or when the window uncovers, deactivates accessibility, loses its
+//! screen reader, or takes an immediate exception build—the state returns cleanly to `Idle`
 //! with no trailing timer.
 
 use crate::machine::Effects;

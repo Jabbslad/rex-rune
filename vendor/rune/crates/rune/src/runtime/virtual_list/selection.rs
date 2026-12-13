@@ -598,7 +598,7 @@ fn span_has_unmounted(v: &crate::el::virtual_list::VirtualList, r0: usize, r1: u
     }
 }
 
-/// Returns the row key of `end` inside `list_path`, either directly when `end.list_path == list_path`,
+/// Returns the row key of `end` inside `list_path` — either directly when `end.list_path == list_path`,
 /// or the enclosing outer row key when `end` lives inside a nested virtual list under `list_path`.
 fn pin_row_key<'a>(
     end: &'a VirtualEnd,

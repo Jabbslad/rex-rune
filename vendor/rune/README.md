@@ -12,8 +12,6 @@ The other Rune crates and four of upstream's five registry patches (`winit`,
 patches. Rex overrides just
 [`rune-accesskit-atspi-common`](../rune-accesskit-atspi-common/REX-RUNE.md)
 in Rune's git source (see #271 below).
-At `8de8c1c3` three imported doc comments have punctuation-only edits in
-`src/a11y/{covered,tree}.rs` and `src/runtime/virtual_list/selection.rs`.
 
 Rex Rune enables `accessibility`, `dbus`, `metal-backend`, `svg`, `tooling` and
 `x11`. At `1830f3f9`, [#6792](https://github.com/anomalyco/rune/pull/6792)
@@ -25,8 +23,9 @@ images and bitmap strikes in fonts. Hunspell, Rune's embedded fonts,
 At `8de8c1c3`, the only new default is `svg-raster`
 ([#6822](https://github.com/anomalyco/rune/pull/6822)). Rex enables it
 alongside `svg` to follow Rune's icon rendering, including embedded bitmaps.
-Previously `svg` alone drew only vectors. The registry patches and the six
-shader inputs to `rune-paint` are unchanged.
+Previously `svg` alone drew only vectors. The set of registry patches and
+the six shader inputs to `rune-paint` are unchanged. The patched `winit`
+now handles X11 focus requests across mapping ([#6970](https://github.com/anomalyco/rune/pull/6970)).
 
 Since [#6053](https://github.com/anomalyco/rune/pull/6053), `rune-media` is
 optional. Rex drops `ogg-audio`, which previously pulled in `macos-media`
@@ -237,6 +236,8 @@ without default features.
   choice only for native top-level windows. Creation, recovery, reattachment
   and Windows CPU-to-GPU handover use the capabilities Rune already queried.
   Embedded surfaces, overlays and Wayland popups ignore `RUNE_PRESENT_MODE`.
+  Drop this patch once Rex adopts Rune's handling of the variable
+  ([rex-rune #373](https://github.com/shuv1337/rex-rune/issues/373)).
   At `8de8c1c3`, [#6915](https://github.com/anomalyco/rune/pull/6915)
   reads the same variable for all these surfaces, rejects `auto`, accepts
   extra aliases and silently falls back to AutoNoVsync for unsupported

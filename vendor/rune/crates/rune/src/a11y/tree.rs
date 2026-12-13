@@ -587,7 +587,7 @@ pub(crate) struct DirtyState {
     /// Activation, held announcement, discrete semantic user input commit (`CommitWhy::INPUT`
     /// outside active pointer/app drag when node topology, roles, visibility, or labels/text
     /// changed), focus/proxy-focus move, modal/menu toggle, focused input value/selection edit,
-    /// caret-browse selection edit, live-text edit, live-region update, or `Tx::announce`
+    /// caret-browse selection edit, live-text edit, live-region update, or `Tx::announce` —
     /// flushes immediately (0 ms) even during active motion.
     pub(crate) urgent_semantic_dirty: bool,
     /// Layout, motion, scroll, or bounds change — held in `throttle::State::Defer` during
